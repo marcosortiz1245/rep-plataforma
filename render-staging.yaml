@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: rep-admin-staging
+    runtime: python
+    plan: free
+    region: oregon
+    rootDir: pilot
+    branch: rep-4-1-piloto
+    buildCommand: pip install -r requirements.txt httpx==0.28.1 && python test_pilot.py && python test_ops.py && python test_stage_gate.py
+    startCommand: uvicorn staging:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /healthz
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: REP_ENV
+        value: staging
+      - key: REP_ADMIN_EMAIL
+        value: admin@example.test
+      - key: REP_STAGE_PASSWORD
+        generateValue: true
+      - key: REP_ADMIN_PASSWORD
+        generateValue: true
+      - key: REP_INVITE_CODE
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rep-admin-staging-db
+          property: connectionString
+
+databases:
+  - name: rep-admin-staging-db
+    plan: free
+    region: oregon
+    postgresMajorVersion: '18'
+    ipAllowList: []
