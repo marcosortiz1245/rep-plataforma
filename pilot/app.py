@@ -61,7 +61,18 @@ def initialize():
                 c.execute(insert(users).values(id=uid(),email=email,name='Administración REP',password=hashpw(pw),role='admin',created=now()))
 @asynccontextmanager
 async def lifespan(app):
-    initialize(); yield
+    import asyncio
+    initialize()
+    task=asyncio.create_task(rep_core.coach_loop()) if os.getenv('REP_ENV')=='staging' else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 app=FastAPI(title='REP Academy',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 
 CSS='''*{box-sizing:border-box}body{margin:0;font:16px/1.55 system-ui,-apple-system,sans-serif;color:#0b293e;background:#f1f7fb}a{color:#146b9d}header{background:white;border-bottom:1px solid #d7e6ef}nav,.wrap{max-width:1160px;margin:auto;padding:20px 24px}nav{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}nav img{width:190px;max-height:65px;object-fit:contain}nav .links{display:flex;gap:14px;flex-wrap:wrap;align-items:center}nav a{font-weight:650;text-decoration:none}h1{font:700 clamp(34px,5vw,54px)/1.1 Georgia,serif;letter-spacing:-.03em;margin:12px 0 18px}h2,h3{line-height:1.25}p{margin:8px 0 16px}.eyebrow{font-size:12px;letter-spacing:2px;text-transform:uppercase;font-weight:800;color:#146b9d}.banner{background:#d9ebf6;padding:9px 24px;text-align:center;font-size:13px}.hero{border-radius:24px;padding:clamp(24px,5vw,54px);background:linear-gradient(135deg,#123955,#176c95);color:white;margin:14px 0 30px}.hero .eyebrow{color:#a9daee}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:16px}.tile,form,.panel{background:white;border:1px solid #d6e4ed;border-radius:16px;padding:20px;margin:10px 0;box-shadow:0 3px 12px #173b5510}.tile{margin:0}.btn,button{display:inline-block;border:0;border-radius:9px;background:#146b9d;color:white;padding:12px 17px;font-weight:700;text-decoration:none;cursor:pointer;font-size:15px}.secondary{background:#e4f0f8;color:#123955}.small{font-size:13px;color:#506779}.tag{display:inline-block;background:#e4f0f8;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700}.error{background:#fff0ed;padding:15px;border-left:4px solid #b23a30}.info{background:#e3f1f9;padding:15px;border-radius:10px}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}label{display:block;font-weight:650;margin:10px 0 5px}input:not([type=checkbox]):not([type=radio]),select,textarea{width:100%;border:1px solid #b9cddd;border-radius:8px;padding:11px;font:inherit;background:white;color:#123955}textarea{min-height:100px}form.compact{padding:0;background:none;border:0;box-shadow:none;display:inline-block;margin:4px}form button{margin-top:10px}.narrow{max-width:580px;margin:25px auto}.bar{height:8px;background:#dceaf1;border-radius:20px;overflow:hidden}.bar span{display:block;height:8px;background:#146b9d}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:10px;border-bottom:1px solid #dbe8ef}footer{border-top:1px solid #d5e5ed;padding:24px;color:#536a7a;text-align:center;font-size:13px}fieldset{border:1px solid #d7e6ef;border-radius:8px;margin:14px 0;padding:14px}fieldset label{font-weight:400}.sep{margin:26px 0;border-top:1px solid #dbe7ee}@media(max-width:600px){nav,.wrap{padding:15px}nav img{width:155px}nav .links{gap:10px;font-size:14px}}'''
