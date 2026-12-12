@@ -86,11 +86,28 @@ NOTICES = Table('rep_notices', m,
     Column('read_at', Integer),
     UniqueConstraint('user_id','kind','event_key'))
 
+MAIL_QUEUE = Table('rep_mail_queue', m,
+    Column('notice_id', ForeignKey('rep_notices.id'), primary_key=True),
+    Column('state', String(30), nullable=False),
+    Column('created', Integer, nullable=False),
+    Column('processed', Integer),
+    Column('processed_by', ForeignKey('rep_users.id')),
+    CheckConstraint("state IN ('pending_test','previewed_test','cancelled_test')"))
+
+def mail_enqueue(c,nid):
+    try:
+        with c.begin_nested():
+            c.execute(insert(MAIL_QUEUE).values(notice_id=nid,state='pending_test',created=now()))
+    except IntegrityError:
+        if not c.execute(select(MAIL_QUEUE.c.notice_id).where(MAIL_QUEUE.c.notice_id==nid)).first(): raise
+
 def notify(c,userid,kind,key,subject,message,href):
     # A savepoint preserves the surrounding business transaction on duplicate events.
     try:
         with c.begin_nested():
-            c.execute(insert(NOTICES).values(id=uid(),user_id=userid,kind=kind,event_key=key,subject=subject,message=message,href=href,created=now()))
+            nid=uid()
+            c.execute(insert(NOTICES).values(id=nid,user_id=userid,kind=kind,event_key=key,subject=subject,message=message,href=href,created=now()))
+            mail_enqueue(c,nid)
     except IntegrityError:
         if not c.execute(select(NOTICES.c.id).where(NOTICES.c.user_id==userid,NOTICES.c.kind==kind,NOTICES.c.event_key==key)).first():
             raise
@@ -326,7 +343,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones')+link('/admin/certificacion','REP Signature')+link('/admin/coach','Academic Coach'))
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones')+link('/admin/certificacion','REP Signature')+link('/admin/coach','Academic Coach')+link('/admin/mail','REP Mail'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -450,7 +467,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -826,3 +843,61 @@ async def signature_revoke(req:Request,code:str):
             raise HTTPException(409,'Registro inexistente o revocado.')
         log(c,u['id'],'revocar_certificado_prueba',code)
     return redirect('/admin/certificacion')
+
+MAIL_ORIGIN='https://rep-admin-staging-z0zd.onrender.com'
+
+def mail_preview(row):
+    # Internal paths only. Never construct a redirect from external input.
+    import re
+    href=row['href']
+    if not re.fullmatch(r'/[a-zA-Z0-9/_-]*',href) or href.startswith('//'): href='/mi-espacio'
+    url=MAIL_ORIGIN+href
+    return ('<!doctype html><html lang="es"><meta charset="utf-8"><body style="margin:0;background:#eef3f7;font-family:Arial,sans-serif;color:#18354a">'
+            '<table role="presentation" width="100%" cellspacing="0" cellpadding="20"><tr><td align="center">'
+            '<table role="presentation" width="100%" style="max-width:600px;background:#fff;border:1px solid #d9e4ec" cellspacing="0" cellpadding="24">'
+            '<tr><td style="background:#123955;color:white;font-size:22px;font-weight:bold">REP | Instituto de Capacitación</td></tr>'
+            '<tr><td><p style="font-size:12px;color:#946b12">VISTA PREVIA DE PRUEBA · NO ENVIADO</p><h1 style="font-size:24px;color:#123955">'+esc(row['subject'])+'</h1>'
+            '<p>Hola, '+esc(row['name'])+':</p><p style="line-height:1.6">'+esc(row['message'])+'</p>'
+            '<p><a href="'+esc(url)+'" style="display:inline-block;padding:12px 20px;background:#146b9d;color:white;text-decoration:none;border-radius:6px">Consultar en mi campus REP</a></p>'
+            '<p style="font-size:12px;color:#526979">Red Ecuatoriana de Psicólogos · Comunicación de demostración. No compartas credenciales ni realices pagos.</p>'
+            '</td></tr></table></td></tr></table></body></html>')
+
+def mail_row(c,nid):
+    return c.execute(select(MAIL_QUEUE,NOTICES.c.subject,NOTICES.c.message,NOTICES.c.href,users.c.name,users.c.email).join(NOTICES,NOTICES.c.id==MAIL_QUEUE.c.notice_id).join(users,users.c.id==NOTICES.c.user_id).where(MAIL_QUEUE.c.notice_id==nid)).mappings().first()
+
+@app.get('/admin/mail')
+def mail_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        rows=c.execute(select(MAIL_QUEUE,NOTICES.c.subject,users.c.email).join(NOTICES,NOTICES.c.id==MAIL_QUEUE.c.notice_id).join(users,users.c.id==NOTICES.c.user_id).order_by(MAIL_QUEUE.c.created.desc(),MAIL_QUEUE.c.notice_id).limit(100)).mappings().all()
+        counts=dict(c.execute(select(MAIL_QUEUE.c.state,func.count()).group_by(MAIL_QUEUE.c.state)).all())
+    body='<h1>REP Mail</h1><p class="info">Transporte externo desactivado. Las vistas previas no son correos enviados.</p><p>Pendientes: '+str(counts.get('pending_test',0))+' · Revisados: '+str(counts.get('previewed_test',0))+' · Cancelados: '+str(counts.get('cancelled_test',0))+'</p>'
+    for r in rows:
+        nid=r['notice_id']
+        body+='<article class="panel"><h3>'+esc(r['subject'])+'</h3><p>'+esc(r['email'])+' · '+esc(r['state'])+'</p>'+link('/admin/mail/'+nid+'/preview','Vista previa institucional')
+        if r['state']=='pending_test':
+            body+=form(req,'/admin/mail/'+nid+'/review','<label><input type="checkbox" name="confirm" required> Revisé el mensaje de prueba.</label>','Registrar revisión')
+            body+=form(req,'/admin/mail/'+nid+'/cancel','<label><input type="checkbox" name="confirm" required> Cancelar este mensaje.</label>','Cancelar')
+        body+='</article>'
+    return page(req,'REP Mail',body)
+
+@app.get('/admin/mail/{nid}/preview')
+def mail_view(req:Request,nid:str):
+    from fastapi.responses import HTMLResponse
+    demo_user(req,True)
+    with engine.connect() as c: row=mail_row(c,nid)
+    if not row or not row['email'].endswith('.test'): raise HTTPException(404,'Mensaje no disponible.')
+    return HTMLResponse(mail_preview(row),headers={'Cache-Control':'no-store'})
+
+@app.post('/admin/mail/{nid}/{action}')
+async def mail_review(req:Request,nid:str,action:str):
+    u=demo_user(req,True);d=await readform(req)
+    if action not in ('review','cancel') or d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
+    state='previewed_test' if action=='review' else 'cancelled_test'
+    with engine.begin() as c:
+        row=mail_row(c,nid)
+        if not row or not row['email'].endswith('.test'): raise HTTPException(404,'Mensaje no disponible.')
+        if not c.execute(update(MAIL_QUEUE).where(MAIL_QUEUE.c.notice_id==nid,MAIL_QUEUE.c.state=='pending_test').values(state=state,processed=now(),processed_by=u['id'])).rowcount:
+            raise HTTPException(409,'El mensaje ya fue revisado o cancelado.')
+        log(c,u['id'],'mail_'+state,nid)
+    return redirect('/admin/mail')
