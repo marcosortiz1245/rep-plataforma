@@ -130,6 +130,41 @@ def mail_simulate_batch(c,actor):
     log(c,actor,'mail_batch_simulated',day)
     return n
 
+MAIL_PROBES = Table('rep_mail_probes', m,
+    Column('day', String(10), primary_key=True),
+    Column('created', Integer, nullable=False),
+    Column('actor', ForeignKey('rep_users.id'), nullable=False),
+    Column('state', String(30), nullable=False),
+    Column('provider_id', String(200)),
+    CheckConstraint("state IN ('reserved','accepted','unconfirmed')"))
+
+def gmail_configured():
+    import os
+    return os.getenv('REP_GMAIL_PROBE_ENABLED')=='1' and all(os.getenv(k) for k in ('REP_GMAIL_CLIENT_ID','REP_GMAIL_CLIENT_SECRET','REP_GMAIL_REFRESH_TOKEN'))
+
+def gmail_probe_send():
+    # The staging integration can only send a fixed synthetic message to REP itself.
+    import os, base64, httpx
+    from email.message import EmailMessage
+    if os.getenv('REP_ENV')!='staging' or not gmail_configured(): raise RuntimeError('Probe disabled')
+    address='redecuadorpsicologos@gmail.com'
+    with httpx.Client(timeout=15,follow_redirects=False) as client:
+        token=client.post('https://oauth2.googleapis.com/token',data={
+            'client_id':os.environ['REP_GMAIL_CLIENT_ID'],'client_secret':os.environ['REP_GMAIL_CLIENT_SECRET'],
+            'refresh_token':os.environ['REP_GMAIL_REFRESH_TOKEN'],'grant_type':'refresh_token'})
+        token.raise_for_status()
+        msg=EmailMessage()
+        msg['From']=address;msg['To']=address;msg['Subject']='REP Mail | Prueba técnica interna'
+        msg.set_content('Prueba interna de transporte REP. Sin datos de estudiantes, pagos o certificaciones.')
+        msg.add_alternative('<html><body style="font-family:Arial;color:#123955"><h1>REP | Instituto de Capacitación</h1><h2>Prueba técnica interna</h2><p>Este mensaje verifica el transporte de correo. No contiene datos de participantes ni certificaciones.</p></body></html>',subtype='html')
+        response=client.post('https://gmail.googleapis.com/gmail/v1/users/'+address+'/messages/send',
+            headers={'Authorization':'Bearer '+token.json()['access_token']},
+            json={'raw':base64.urlsafe_b64encode(msg.as_bytes()).decode('ascii')})
+        response.raise_for_status()
+        provider_id=response.json().get('id')
+        if not isinstance(provider_id,str) or not 1<=len(provider_id)<=200: raise RuntimeError('Unconfirmed response')
+        return provider_id
+
 def mail_enqueue(c,nid):
     try:
         with c.begin_nested():
@@ -503,7 +538,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,MAIL_BATCHES,MAIL_DELIVERIES,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,MAIL_BATCHES,MAIL_DELIVERIES,MAIL_PROBES,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -908,7 +943,7 @@ def mail_admin(req:Request):
         rows=c.execute(select(MAIL_QUEUE,NOTICES.c.subject,users.c.email).join(NOTICES,NOTICES.c.id==MAIL_QUEUE.c.notice_id).join(users,users.c.id==NOTICES.c.user_id).order_by(MAIL_QUEUE.c.created.desc(),MAIL_QUEUE.c.notice_id).limit(100)).mappings().all()
         counts=dict(c.execute(select(MAIL_QUEUE.c.state,func.count()).group_by(MAIL_QUEUE.c.state)).all())
     body='<h1>REP Mail</h1><p class="info">Transporte externo desactivado. Las vistas previas no son correos enviados.</p><p>Pendientes: '+str(counts.get('pending_test',0))+' · Revisados: '+str(counts.get('previewed_test',0))+' · Cancelados: '+str(counts.get('cancelled_test',0))+'</p>'
-    body+=link('/admin/mail/transporte','Control de transporte de prueba')
+    body+=link('/admin/mail/transporte','Control de transporte de prueba')+link('/admin/mail/gmail','Conexión Gmail')
     for r in rows:
         nid=r['notice_id']
         body+='<article class="panel"><h3>'+esc(r['subject'])+'</h3><p>'+esc(r['email'])+' · '+esc(r['state'])+'</p>'+link('/admin/mail/'+nid+'/preview','Vista previa institucional')
@@ -929,6 +964,25 @@ def mail_view(req:Request,nid:str):
 @app.post('/admin/mail/{nid}/{action}')
 async def mail_review(req:Request,nid:str,action:str):
     u=demo_user(req,True);d=await readform(req)
+    if nid=='gmail' and action=='probar':
+        if d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
+        if not gmail_configured(): raise HTTPException(409,'Autorización Gmail no configurada.')
+        day=today()
+        try:
+            with engine.begin() as c:
+                c.execute(insert(MAIL_PROBES).values(day=day,created=now(),actor=u['id'],state='reserved'))
+        except IntegrityError: raise HTTPException(409,'Prueba diaria ya reservada. No se reintenta automáticamente.')
+        try:
+            from starlette.concurrency import run_in_threadpool
+            provider_id=await run_in_threadpool(gmail_probe_send)
+        except Exception:
+            with engine.begin() as c:
+                c.execute(update(MAIL_PROBES).where(MAIL_PROBES.c.day==day).values(state='unconfirmed'))
+            raise HTTPException(502,'Resultado no confirmado. Revisar Gmail antes de repetir.')
+        with engine.begin() as c:
+            c.execute(update(MAIL_PROBES).where(MAIL_PROBES.c.day==day).values(state='accepted',provider_id=provider_id))
+            log(c,u['id'],'gmail_probe_accepted',day)
+        return redirect('/admin/mail/gmail')
     if nid=='transporte' and action=='simular':
         if d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
         with engine.begin() as c: mail_simulate_batch(c,u['id'])
@@ -960,3 +1014,15 @@ async def mail_transport_batch(req:Request):
     if d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
     with engine.begin() as c: mail_simulate_batch(c,u['id'])
     return redirect('/admin/mail/transporte')
+
+@app.get('/admin/mail/gmail')
+def gmail_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        rows=c.execute(select(MAIL_PROBES).order_by(MAIL_PROBES.c.day.desc()).limit(30)).mappings().all()
+    body='<h1>REP Mail · Gmail</h1><p>Remitente y único destinatario de prueba: redecuadorpsicologos@gmail.com</p><p class="info">No se envían mensajes a estudiantes. Una prueba por día; aceptación del proveedor no equivale a entrega en bandeja.</p>'
+    body+='<p>Configuración: '+('Disponible para prueba interna' if gmail_configured() else 'Desactivada · requiere autorización OAuth')+'</p>'
+    if gmail_configured():
+        body+=form(req,'/admin/mail/gmail/probar','<label><input type="checkbox" name="confirm" required> Autorizar un mensaje técnico a la propia cuenta REP.</label>','Ejecutar prueba interna')
+    for r in rows: body+='<p>'+esc(r['day'])+' · '+esc(r['state'])+'</p>'
+    return page(req,'Conexión Gmail',body)
