@@ -237,4 +237,19 @@ with TestClient(app) as admin, TestClient(app) as student, TestClient(app) as pr
     before=len(records(NOTICES))
     with engine.begin() as c: notify(c,su,'cuenta',su,'Duplicado','No debe repetirse','/mi-espacio')
     check(len(records(NOTICES))==before,'deduplication')
+    from rep_core import CERT_REGISTRY
+    rid=only(certs,course_id=paid,user_id=pu)['id']
+    check(post(admin,'/admin/certificacion/emitir/'+rid,confirm='on').status_code==409,'metadata required')
+    check(post(student,'/admin/certificacion/emitir/'+rid,confirm='on').status_code==403,'issue permission')
+    check(post(admin,'/admin/certificacion/ficha/'+paid,start=today(),end=today(),modality='Virtual',syllabus='Temario QA',competencies='Competencias QA').status_code==303,'certificate metadata')
+    check(post(admin,'/admin/certificacion/emitir/'+rid).status_code==400,'explicit approval')
+    check(post(admin,'/admin/certificacion/emitir/'+rid,confirm='on').status_code==303,'issue demo')
+    code=only(CERT_REGISTRY,request_id=rid)['id']
+    check(post(admin,'/admin/certificacion/emitir/'+rid,confirm='on').status_code==409,'duplicate issuance')
+    check(pro.get('/certificacion/validar/'+code).status_code==200,'owner validation')
+    check(other.get('/certificacion/validar/'+code).status_code==404,'private certificate')
+    check('SIN VALIDEZ DOCUMENTAL' in pro.get('/certificacion/validar/'+code).text,'demo watermark')
+    check('Registro de certificación disponible' in pro.get('/mis-notificaciones').text,'certificate notification')
+    check(post(admin,'/admin/certificacion/revocar/'+code,reason='Prueba').status_code==303,'revoke')
+    check('REVOCADO' in pro.get('/certificacion/validar/'+code).text,'revocation visible')
 engine.dispose();root.cleanup();print(f'OK: {count} comprobaciones de REP Core.')
