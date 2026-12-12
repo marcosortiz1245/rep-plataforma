@@ -65,6 +65,15 @@ EVENT_SIGNUPS = Table('rep_event_signups', m,
     Column('created', Integer, nullable=False),
     CheckConstraint('quoted_total >= 0'))
 
+PAYPHONE_ATTEMPTS = Table('rep_payphone_attempts', m,
+    Column('id', String(36), primary_key=True),
+    Column('order_id', ForeignKey('rep_academic_orders.id'), nullable=False),
+    Column('amount', Integer, nullable=False),
+    Column('state', String(30), nullable=False),
+    Column('created', Integer, nullable=False),
+    Column('transaction_id', Integer, unique=True),
+    CheckConstraint('amount > 0'))
+
 def event_rate(c,cid):
     return c.execute(select(EVENT_RATES).where(EVENT_RATES.c.course_id==cid)).mappings().first()
 
@@ -159,7 +168,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas'))
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -207,6 +216,7 @@ def academic_pay_page(req:Request,cid:str):
     elif p['total']>0 and not eligible:
         body+=form(req,'/curso/'+cid+'/orden','','Crear una orden académica de prueba')
     if p['mode']=='member' and not eligible: body+=link('/mi-membresia','Consultar membresía')
+    if a and a['verified']<a['total']: body+=link('/curso/'+cid+'/payphone','PayPhone: simulador de pago')
     if eligible: body+=link('/curso/'+cid,'Acceder a la ficha')
     return page(req,'Pagos académicos',body)
 
@@ -278,7 +288,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -445,3 +455,76 @@ async def event_register(req:Request,cid:str):
             log(c,u['id'],'inscripcion_evento_prueba',cid)
     except IntegrityError: raise HTTPException(409,'Inscripción duplicada.')
     return redirect('/inscripcion/'+cid)
+
+@app.get('/curso/{cid}/payphone')
+def payphone_page(req:Request,cid:str):
+    u=demo_user(req)
+    with engine.connect() as c:
+        x=getcourse(c,cid);a=academic_order(c,cid,u['id'])
+        if not a: raise HTTPException(404,'Orden no disponible.')
+        attempts=c.execute(select(PAYPHONE_ATTEMPTS).where(PAYPHONE_ATTEMPTS.c.order_id==a['id']).order_by(PAYPHONE_ATTEMPTS.c.created.desc())).mappings().all()
+    body=f'<h1>PayPhone · {esc(x["title"])}</h1><p class="info">Simulador local: no conectado a PayPhone. No ingrese tarjetas ni datos reales.</p><p>Saldo: {money(a["total"]-a["verified"])}</p>'
+    if a['verified']<a['total']:
+        body+=form(req,'/curso/'+cid+'/payphone','','Preparar pago simulado del saldo')
+    for attempt in attempts:
+        body+=f'<p>{esc(attempt["id"])} · {money(attempt["amount"])} · {esc(attempt["state"])}</p>'
+    return page(req,'PayPhone piloto',body+link('/curso/'+cid+'/pagos','Volver a pagos'))
+
+@app.post('/curso/{cid}/payphone')
+async def prepare_payphone(req:Request,cid:str):
+    u=demo_user(req);await readform(req)
+    with engine.begin() as c:
+        getcourse(c,cid)
+        a=c.execute(select(ACADEMIC).where(ACADEMIC.c.course_id==cid,ACADEMIC.c.user_id==u['id']).with_for_update()).mappings().first()
+        if not a or a['total']<=a['verified']: raise HTTPException(409,'No existe saldo pendiente.')
+        if policy(c,cid)['mode']=='member' and active_member(c,u['id']): raise HTTPException(409,'Membresía vigente cubre este curso.')
+        if c.execute(select(PAYMENTS).where(PAYMENTS.c.order_id==a['id'],PAYMENTS.c.state=='pendiente')).first(): raise HTTPException(409,'Existe un comprobante pendiente.')
+        if c.execute(select(PAYPHONE_ATTEMPTS).where(PAYPHONE_ATTEMPTS.c.order_id==a['id'],PAYPHONE_ATTEMPTS.c.state=='preparado')).first(): raise HTTPException(409,'Ya existe un intento preparado.')
+        aid=uid();c.execute(insert(PAYPHONE_ATTEMPTS).values(id=aid,order_id=a['id'],amount=a['total']-a['verified'],state='preparado',created=now()))
+        log(c,u['id'],'payphone_preparado_prueba',aid)
+    return redirect('/curso/'+cid+'/payphone')
+
+@app.get('/admin/payphone')
+def payphone_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        rows=c.execute(select(PAYPHONE_ATTEMPTS,courses.c.title).join(ACADEMIC,ACADEMIC.c.id==PAYPHONE_ATTEMPTS.c.order_id).join(courses,courses.c.id==ACADEMIC.c.course_id).order_by(PAYPHONE_ATTEMPTS.c.created.desc()).limit(100)).mappings().all()
+    body='<h1>PayPhone · simulador</h1><p class="info">Respuestas generadas localmente. No equivalen a transacciones del proveedor.</p>'
+    for r in rows:
+        body+=f'<p>{esc(r["title"])} · {money(r["amount"])} · {esc(r["state"])}</p>'
+        if r['state']=='preparado':
+            body+=form(req,'/admin/payphone/'+r['id'], '<label>Resultado ficticio</label><select name="result"><option value="approved">Aprobado</option><option value="cancelled">Cancelado</option><option value="mismatch">Importe incorrecto</option></select>','Simular respuesta')
+    return page(req,'PayPhone piloto',body)
+
+@app.post('/admin/payphone/{aid}')
+async def simulate_payphone(req:Request,aid:str):
+    from rep_ops import payphone_match
+    import secrets
+    u=demo_user(req,True);d=await readform(req);result=d.get('result')
+    if result not in ('approved','cancelled','mismatch'): raise HTTPException(400,'Resultado no válido.')
+    try:
+        with engine.begin() as c:
+            attempt=c.execute(select(PAYPHONE_ATTEMPTS).where(PAYPHONE_ATTEMPTS.c.id==aid).with_for_update()).mappings().first()
+            if not attempt or attempt['state']!='preparado': raise HTTPException(409,'Intento ya procesado o inexistente.')
+            a=c.execute(select(ACADEMIC).where(ACADEMIC.c.id==attempt['order_id']).with_for_update()).mappings().one()
+            tx=secrets.randbelow(2000000000)+1
+            response={'statusCode':2 if result=='cancelled' else 3,'transactionStatus':'Canceled' if result=='cancelled' else 'Approved','clientTransactionId':aid,'transactionId':tx,'amount':attempt['amount']+(1 if result=='mismatch' else 0),'currency':'USD','authorizationCode':'SIMULATED'}
+            if not payphone_match(response,aid,attempt['amount'],tx):
+                c.execute(update(PAYPHONE_ATTEMPTS).where(PAYPHONE_ATTEMPTS.c.id==aid).values(state='rechazado',transaction_id=tx))
+                log(c,u['id'],'payphone_rechazado_prueba',aid)
+            else:
+                if a['total']-a['verified']!=attempt['amount'] or (policy(c,a['course_id'])['mode']=='member' and active_member(c,a['user_id'])) or c.execute(select(PAYMENTS).where(PAYMENTS.c.order_id==a['id'],PAYMENTS.c.state=='pendiente')).first():
+                    raise HTTPException(409,'Saldo o comprobantes cambiaron; no se aplica el pago.')
+                pid=uid();ref='SIM-PP-'+str(tx);claim(c,ref,pid)
+                c.execute(insert(PAYMENTS).values(id=pid,order_id=a['id'],reference=ref,amount=attempt['amount'],state='verificado_prueba',reviewed_by=u['id'],reviewed_at=now(),created=now()))
+                c.execute(update(ACADEMIC).where(ACADEMIC.c.id==a['id']).values(verified=a['total']))
+                c.execute(update(PAYPHONE_ATTEMPTS).where(PAYPHONE_ATTEMPTS.c.id==aid).values(state='aprobado_prueba',transaction_id=tx))
+                cid=a['course_id'];userid=a['user_id'];signup=event_signup(c,cid,userid)
+                if signup and signup['mode']=='academic' and entitlement(c,cid,userid):
+                    getcourse(c,cid)
+                    if not c.execute(select(enroll).where(enroll.c.course_id==cid,enroll.c.user_id==userid)).first():
+                        c.execute(insert(enroll).values(course_id=cid,user_id=userid,created=now(),score=-1))
+                        log(c,u['id'],'matricula_automatica_prueba',cid)
+                log(c,u['id'],'payphone_aprobado_prueba',aid)
+    except IntegrityError: raise HTTPException(409,'Identificador duplicado; no se aplica el pago.')
+    return redirect('/admin/payphone')
