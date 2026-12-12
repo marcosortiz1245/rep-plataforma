@@ -307,4 +307,20 @@ with TestClient(app) as admin, TestClient(app) as student, TestClient(app) as pr
     check(only(MAIL_DELIVERIES,notice_id=nid)['state']=='simulated_not_sent','no delivery claim')
     check(not any(x['notice_id']==nid2 for x in records(MAIL_DELIVERIES)),'cancelled excluded')
     check(post(admin,'/admin/mail/transporte/simular',confirm='on').status_code==409,'one daily batch')
+    import rep_core
+    from unittest.mock import patch
+    from rep_core import MAIL_PROBES, gmail_configured
+    check(guest.get('/admin/mail/gmail').status_code==401,'gmail anonymous blocked')
+    check(student.get('/admin/mail/gmail').status_code==403,'gmail student blocked')
+    check(admin.get('/admin/mail/gmail').status_code==200,'gmail admin')
+    with patch.dict(os.environ,{'REP_GMAIL_PROBE_ENABLED':'0'}):
+        check(not gmail_configured(),'gmail disabled by default')
+        check(post(admin,'/admin/mail/gmail/probar',confirm='on').status_code==409,'disabled probe blocked')
+    with patch.object(rep_core,'gmail_configured',return_value=True), patch.object(rep_core,'gmail_probe_send',return_value='synthetic-provider-id') as send:
+        check(post(student,'/admin/mail/gmail/probar',confirm='on').status_code==403,'probe permission')
+        check(post(admin,'/admin/mail/gmail/probar').status_code==400,'probe explicit approval')
+        check(post(admin,'/admin/mail/gmail/probar',confirm='on').status_code==303,'mock provider acceptance')
+        check(only(MAIL_PROBES,day=today())['state']=='accepted','acceptance recorded')
+        check(post(admin,'/admin/mail/gmail/probar',confirm='on').status_code==409,'daily probe replay blocked')
+        check(send.call_count==1,'single mock transport invocation')
 engine.dispose();root.cleanup();print(f'OK: {count} comprobaciones de REP Core.')
