@@ -363,6 +363,9 @@ async def publish(req:Request,cid:str):
     with engine.begin() as c:
         x=draft(c,cid);n=c.scalar(select(func.count()).select_from(lessons).where(lessons.c.course_id==cid));q=c.scalar(select(func.count()).select_from(questions).where(questions.c.course_id==cid))
         if not(x['description'] and x['hours']>0 and x['price_cents']>0 and x['rights'] and n>=1 and q>=3 and d.get('approve')=='on'): raise HTTPException(409,'No se cumplen los requisitos editoriales y académicos.')
+        rate=rep_core.event_rate(c,cid);p=rep_core.policy(c,cid)
+        if rate and (p['mode']!='paid' or not 0<rate['member_total']<=p['total'] or rate['member_total']<p['deposit']):
+            raise HTTPException(409,'Revise la compatibilidad de tarifas antes de publicar.')
         c.execute(update(courses).where(courses.c.id==cid,courses.c.published==0).values(published=1));log(c,u['id'],'publicar_curso',cid)
     return redirect('/admin')
 @app.post('/admin/certificado/{rid}/verificar')
