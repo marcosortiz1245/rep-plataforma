@@ -272,4 +272,11 @@ with TestClient(app) as admin, TestClient(app) as student, TestClient(app) as pr
     qs=[r for r in records(questions) if r['course_id']==event]
     check(post(other,'/curso/'+event+'/evaluacion',**{'q_'+q['id']:'a' for q in qs}).status_code==303,'coach assessment')
     check('Formación aprobada' in other.get('/mis-notificaciones').text,'coach completion')
+    from rep_core import COACH_RUNS, coach_daily
+    check(coach_daily() is True,'first daily scan')
+    check(only(COACH_RUNS,day=today())['plans']==len(records(COACH_PLANS)),'daily run history')
+    before=len(records(NOTICES))
+    check(coach_daily() is False,'second scan same day skipped')
+    check(len(records(NOTICES))==before,'daily scan no duplicate notices')
+    check(today() in admin.get('/admin/coach').text,'daily history visible')
 engine.dispose();root.cleanup();print(f'OK: {count} comprobaciones de REP Core.')
