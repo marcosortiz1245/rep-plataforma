@@ -256,6 +256,15 @@ async def reconcile_payment(req:Request,pid:str):
             result=c.execute(update(PAYMENTS).where(PAYMENTS.c.id==pid,PAYMENTS.c.state=='pendiente').values(state='verificado_prueba',reviewed_by=u['id'],reviewed_at=now()))
             if result.rowcount!=1: raise HTTPException(409,'Pago ya revisado.')
             log(c,u['id'],'conciliar_abono_prueba',pid)
+            order=c.execute(select(ACADEMIC).where(ACADEMIC.c.id==p['order_id'])).mappings().one()
+            cid=order['course_id'];userid=order['user_id']
+            signup=event_signup(c,cid,userid)
+            if signup and signup['mode']=='academic' and entitlement(c,cid,userid):
+                getcourse(c,cid)
+                if not c.execute(select(enroll).where(enroll.c.course_id==cid,enroll.c.user_id==userid)).first():
+                    c.execute(insert(enroll).values(course_id=cid,user_id=userid,created=now(),score=-1))
+                    log(c,u['id'],'matricula_automatica_prueba',cid)
+
     except IntegrityError: raise HTTPException(409,'Referencia ya utilizada en REP.')
     return redirect('/admin/nucleo')
 
@@ -387,6 +396,8 @@ def event_page(req:Request,cid:str):
         if not rate: raise HTTPException(404,'Inscripción interna no configurada.')
         member=bool(u and active_member(c,u['id']))
         s=event_signup(c,cid,u['id']) if u else None
+        a=academic_order(c,cid,u['id']) if u else None
+        unlocked=bool(u and a and entitlement(c,cid,u['id']))
     body=f'<h1>{esc(x["title"])}</h1><p class="info">Inscripción piloto. No se realizan cobros reales.</p><p>General {money(p["total"])} · Miembros {money(rate["member_total"])}</p>'
     if not u:
         body+=link('/ingresar','Iniciar sesión')+link('/registro','Crear cuenta')+link('/curso/'+cid,'Volver a la formación')
@@ -394,7 +405,12 @@ def event_page(req:Request,cid:str):
         body+='<p>'+('Membresía vigente verificada' if member else 'Tarifa general: sin membresía vigente')+'</p>'
         if s:
             body+=f'<p>Inscripción registrada · {esc(s["mode"])} · {money(s["quoted_total"])}</p>'
-            if s['mode']=='academic': body+=link('/curso/'+cid+'/pagos','Consultar pagos')
+            if s['mode']=='academic':
+                body+=f'<p>Pago verificado: {money(a["verified"] if a else 0)} · Saldo: {money(s["quoted_total"]-(a["verified"] if a else 0))}</p>'
+                body+=link('/curso/'+cid+'/pagos','Consultar pagos')
+                if unlocked: body+='<p class="info">Acceso académico habilitado.</p>'+link('/curso/'+cid,'Entrar al aula','btn')
+                else: body+='<p>Acceso pendiente de conciliación.</p>'
+            else: body+='<p class="info">Registro gratuito confirmado. No incluye acceso a materiales privados.</p>'
         if not s or s['mode']=='live':
             if not s and rate['free_live']:
                 body+=form(req,'/inscripcion/'+cid,'<input type="hidden" name="mode" value="live">','Inscripción gratuita en vivo')
