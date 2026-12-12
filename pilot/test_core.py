@@ -250,7 +250,21 @@ with TestClient(app) as admin, TestClient(app) as student, TestClient(app) as pr
     check(other.get('/certificacion/validar/'+code).status_code==404,'private certificate')
     check('SIN VALIDEZ DOCUMENTAL' in pro.get('/certificacion/validar/'+code).text,'demo watermark')
     check('Registro de certificación disponible' in pro.get('/mis-notificaciones').text,'certificate notification')
+    from io import BytesIO
+    from pypdf import PdfReader
+    check(guest.get('/certificacion/descargar/'+code).status_code==401,'anonymous PDF blocked')
+    check(other.get('/certificacion/descargar/'+code).status_code==404,'other student PDF blocked')
+    pdf=pro.get('/certificacion/descargar/'+code)
+    check(pdf.status_code==200 and pdf.content.startswith(b'%PDF'),'owner PDF download')
+    check('no-store' in pdf.headers['cache-control'],'PDF no cache')
+    doc=PdfReader(BytesIO(pdf.content))
+    check(len(doc.pages)>=2,'certificate and annex')
+    extracted=' '.join(p.extract_text() for p in doc.pages)
+    check('SIN VALIDEZ DOCUMENTAL' in extracted,'PDF demo disclaimer')
+    check(code in extracted,'PDF validation code')
+    check(admin.get('/certificacion/descargar/'+code).status_code==200,'admin PDF')
     check(post(admin,'/admin/certificacion/revocar/'+code,reason='Prueba').status_code==303,'revoke')
+    check(pro.get('/certificacion/descargar/'+code).status_code==409,'revoked PDF blocked')
     check('REVOCADO' in pro.get('/certificacion/validar/'+code).text,'revocation visible')
     from rep_core import COACH_PLANS
     check(guest.get('/mi-plan-academico').status_code==401,'coach private')
