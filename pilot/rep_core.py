@@ -1,0 +1,262 @@
+"""REP Core 4.4: synthetic-only memberships, academic installments and portable export.
+Uses the existing identity, course, enrollment, service-order and reference tables.
+No network calls, real payments, clinical data or external account grants.
+"""
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+import json, hashlib
+from sqlalchemy import CheckConstraint
+from fastapi.responses import JSONResponse
+from app import (app, m, engine, users, courses, lessons, questions, enroll, progress,
+                 certs, audit, Table, Column, String, Integer, ForeignKey, UniqueConstraint,
+                 select, insert, update, func, IntegrityError, Request, HTTPException,
+                 signed, readform, page, form, field, link, esc, redirect, uid, now,
+                 money, log, cents, draft, getcourse)
+from rep_ops import ORDERS, CLAIMS, SLOTS, TASKS, PRODUCTS, demo_user, demo_ref, claim
+
+TZ = ZoneInfo('America/Guayaquil')
+TERMS = Table('rep_member_terms', m,
+    Column('id', String(36), primary_key=True),
+    Column('user_id', ForeignKey('rep_users.id'), nullable=False),
+    Column('order_id', ForeignKey('rep_ops_orders.id'), nullable=False, unique=True),
+    Column('start_day', String(10), nullable=False),
+    Column('end_day', String(10), nullable=False),
+    Column('approved_by', ForeignKey('rep_users.id'), nullable=False),
+    Column('created', Integer, nullable=False),
+    CheckConstraint('start_day < end_day'))
+POLICIES = Table('rep_course_policies', m,
+    Column('course_id', ForeignKey('rep_courses.id'), primary_key=True),
+    Column('mode', String(20), nullable=False),
+    Column('total', Integer, nullable=False),
+    Column('deposit', Integer, nullable=False),
+    Column('early_access', Integer, nullable=False),
+    Column('cert_included', Integer, nullable=False),
+    CheckConstraint('total >= 0 AND deposit >= 0 AND deposit <= total'))
+ACADEMIC = Table('rep_academic_orders', m,
+    Column('id', String(36), primary_key=True),
+    Column('user_id', ForeignKey('rep_users.id'), nullable=False),
+    Column('course_id', ForeignKey('rep_courses.id'), nullable=False),
+    Column('total', Integer, nullable=False),
+    Column('verified', Integer, nullable=False, default=0),
+    Column('created', Integer, nullable=False),
+    UniqueConstraint('user_id', 'course_id'), CheckConstraint('total > 0 AND verified >= 0 AND verified <= total'))
+PAYMENTS = Table('rep_academic_payments', m,
+    Column('id', String(36), primary_key=True),
+    Column('order_id', ForeignKey('rep_academic_orders.id'), nullable=False),
+    Column('reference', String(100), nullable=False, unique=True),
+    Column('amount', Integer, nullable=False),
+    Column('state', String(30), nullable=False),
+    Column('reviewed_by', ForeignKey('rep_users.id')),
+    Column('reviewed_at', Integer), Column('created', Integer, nullable=False),
+    CheckConstraint('amount > 0'))
+
+
+def today(): return datetime.now(TZ).date().isoformat()
+def anniversary(day):
+    d = date.fromisoformat(day)
+    try: return d.replace(year=d.year+1).isoformat()
+    except ValueError: return d.replace(year=d.year+1, day=28).isoformat()
+
+def active_member(c, user_id, day=None):
+    day = day or today()
+    # A term is effective only when its source order and global claim still agree.
+    q = select(TERMS.c.id).join(ORDERS, TERMS.c.order_id == ORDERS.c.id).join(
+        CLAIMS, (CLAIMS.c.reference == ORDERS.c.reference) & (CLAIMS.c.object_id == ORDERS.c.id)).where(
+        TERMS.c.user_id == user_id, ORDERS.c.user_id == user_id,
+        TERMS.c.start_day <= day, TERMS.c.end_day > day, ORDERS.c.status == 'conciliado_prueba',
+        ((ORDERS.c.sku == 'membresia-estudiante') & (ORDERS.c.amount == 2000)) |
+        ((ORDERS.c.sku == 'membresia-profesional') & (ORDERS.c.amount == 6000)))
+    return c.execute(q.limit(1)).first() is not None
+
+def policy(c, cid):
+    return c.execute(select(POLICIES).where(POLICIES.c.course_id == cid)).mappings().first() or {
+        'mode':'open','total':0,'deposit':0,'early_access':0,'cert_included':0}
+
+def academic_order(c, cid, userid):
+    return c.execute(select(ACADEMIC).where(ACADEMIC.c.course_id == cid, ACADEMIC.c.user_id == userid)).mappings().first()
+
+def entitlement(c, cid, userid):
+    p = policy(c, cid)
+    if p['mode'] == 'open': return True
+    if not userid: return False
+    if p['mode'] == 'member' and active_member(c, userid): return True
+    a = academic_order(c, cid, userid)
+    if not a or a['total'] != p['total'] or not p['total']: return False
+    threshold = p['deposit'] if p['mode'] == 'paid' and p['early_access'] and p['deposit'] else p['total']
+    return a['verified'] >= threshold
+
+def access_label(c,cid):
+    p = policy(c,cid)
+    if p['mode']=='open': return 'Acceso abierto'
+    if p['mode']=='member': return 'Incluido con membresía vigente' + (' o compra individual '+money(p['total']) if p['total'] else '')
+    return 'Formación especial '+money(p['total']) + (' · matrícula '+money(p['deposit']) if p['deposit'] else '')
+
+def require_entitlement(c,cid,userid):
+    if not entitlement(c,cid,userid): raise HTTPException(403,'Acceso no habilitado. Revisa tu membresía o los pagos verificados.')
+
+def included_certificate(c,cid,userid):
+    p=policy(c,cid)
+    if not p['cert_included']: return False
+    a=academic_order(c,cid,userid)
+    if not a or a['total']!=p['total'] or a['verified']!=a['total']:
+        raise HTTPException(403,'Completa el saldo verificado. La certificación ya está incluida en el precio de este programa.')
+    return True
+
+@app.get('/mi-membresia')
+def membership_page(req:Request):
+    u=demo_user(req)
+    with engine.connect() as c:
+        active=active_member(c,u['id']); terms=c.execute(select(TERMS).where(TERMS.c.user_id==u['id']).order_by(TERMS.c.start_day.desc())).mappings().all()
+    body='<h1>Mi membresía REP</h1><p class="info">'+('Activa en este piloto' if active else 'Sin membresía vigente verificada')+'</p><div class="panel">'
+    body+=''.join(f'<p>Desde {esc(t["start_day"])} hasta {esc(t["end_day"])} (fin exclusivo).</p>' for t in terms) or '<p>No hay vigencias autorizadas.</p>'
+    return page(req,'Membresía',body+'</div><p>Estudiante $20/año · Profesional $60/año. Únicamente órdenes y vigencias ficticias. La renovación anual requiere una futura migración de las órdenes existentes.</p>'+link('/operaciones','Consultar mis órdenes'))
+
+@app.get('/admin/nucleo')
+def core_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        eligible=c.execute(select(ORDERS,users.c.email).join(users,ORDERS.c.user_id==users.c.id).where(ORDERS.c.status=='conciliado_prueba',ORDERS.c.sku.in_(['membresia-estudiante','membresia-profesional']),~ORDERS.c.id.in_(select(TERMS.c.order_id))).limit(100)).mappings().all()
+        ps=c.execute(select(PAYMENTS,ACADEMIC.c.total,ACADEMIC.c.verified,users.c.email,courses.c.title).join(ACADEMIC,PAYMENTS.c.order_id==ACADEMIC.c.id).join(users,ACADEMIC.c.user_id==users.c.id).join(courses,ACADEMIC.c.course_id==courses.c.id).where(PAYMENTS.c.state=='pendiente').limit(100)).mappings().all()
+        cs=[dict(x, access_policy=policy(c,x['id'])) for x in c.execute(select(courses).where(courses.c.published==0).limit(100)).mappings()]
+        stats=[c.scalar(select(func.count()).select_from(t)) for t in (users,TERMS,ACADEMIC)]
+    body='<h1>REP Core</h1><p class="info">Entorno sintético: sin cobros, usuarios reales, emisión de certificados ni servicios externos.</p><div class="grid">'+''.join(f'<article class="tile"><h2>{n}</h2>{label}</article>' for n,label in zip(stats,['Cuentas únicas','Vigencias','Órdenes académicas']))+'</div><h2>Autorizar membresías conciliadas</h2>'
+    for o in eligible:
+        body+=form(req,'/admin/nucleo/membresia/'+o['id'],f'<p>{esc(o["email"])} · {money(o["amount"])}</p><label><input type="checkbox" name="confirm" required> Autorizo vigencia anual de prueba.</label>','Autorizar vigencia')
+    body+='<h2>Conciliar abonos académicos</h2>'
+    for p in ps:
+        body+=form(req,'/admin/nucleo/pago/'+p['id'],f'<p>{esc(p["email"])} · {esc(p["title"])} · {esc(p["reference"])} · Abono {money(p["amount"])} · Saldo {money(p["total"]-p["verified"])}</p>'+field('Monto verificado USD','amount','number',extra='required min="0" step="0.01"')+'<label><input type="checkbox" name="confirm" required> Concilié esta referencia sintética de forma independiente.</label>','Verificar abono')
+        body+=form(req,'/admin/nucleo/pago/'+p['id']+'/rechazar','<label><input type="checkbox" name="confirm" required> Revisé el comprobante y no corresponde.</label>','Rechazar comprobante de prueba')
+    body+='<h2>Política de acceso de cursos en borrador</h2>'
+    for x in cs:
+        p=x['access_policy']
+        options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
+        body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
+    body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
+    return page(req,'REP Core',body)
+
+@app.post('/admin/nucleo/membresia/{oid}')
+async def activate_member(req:Request,oid:str):
+    u=demo_user(req,True);d=await readform(req)
+    if d.get('confirm')!='on': raise HTTPException(400,'Confirme la vigencia sintética.')
+    try:
+        with engine.begin() as c:
+            o=c.execute(select(ORDERS).where(ORDERS.c.id==oid).with_for_update()).mappings().first()
+            if not o or o['sku'] not in ('membresia-estudiante','membresia-profesional') or o['amount']!=PRODUCTS[o['sku']][1] or o['status']!='conciliado_prueba' or not o['reference'] or not c.execute(select(CLAIMS).where(CLAIMS.c.reference==o['reference'],CLAIMS.c.object_id==oid)).first(): raise HTTPException(409,'Orden de membresía no conciliada.')
+            person=c.execute(select(users.c.email,users.c.role).where(users.c.id==o['user_id'])).first()
+            if not person or not person.email.endswith('.test') or person.role!=('student' if o['sku']=='membresia-estudiante' else 'professional'): raise HTTPException(409,'Perfil de prueba no válido.')
+            # Serialize activations for one user on PostgreSQL; uniqueness prevents reuse of an order.
+            c.execute(select(users.c.id).where(users.c.id==o['user_id']).with_for_update()).first()
+            if active_member(c,o['user_id']): raise HTTPException(409,'Ya existe una membresía vigente.')
+            tid=uid(); start=today(); c.execute(insert(TERMS).values(id=tid,user_id=o['user_id'],order_id=oid,start_day=start,end_day=anniversary(start),approved_by=u['id'],created=now()));log(c,u['id'],'autorizar_membresia_prueba',tid)
+    except IntegrityError: raise HTTPException(409,'Orden ya utilizada para una vigencia.')
+    return redirect('/admin/nucleo')
+
+@app.post('/admin/nucleo/politica/{cid}')
+async def set_policy(req:Request,cid:str):
+    u=demo_user(req,True);d=await readform(req);mode=d.get('mode');total=cents(d.get('total',''));deposit=cents(d.get('deposit',''));early=int(d.get('early')=='on');cert=int(d.get('cert')=='on')
+    if mode not in ('open','member','paid') or deposit>total or (mode=='open' and (total or deposit or early or cert)) or (mode=='member' and (deposit or early or cert)) or (mode=='paid' and not total) or (early and not deposit): raise HTTPException(400,'Política o tarifa inconsistente.')
+    with engine.begin() as c:
+        # Only a not-yet-published course may adopt a new policy.
+        draft(c,cid)
+        if c.execute(select(enroll).where(enroll.c.course_id==cid).limit(1)).first(): raise HTTPException(409,'La política no puede cambiar accesos existentes.')
+        vals=dict(mode=mode,total=total,deposit=deposit,early_access=early,cert_included=cert)
+        if c.execute(update(POLICIES).where(POLICIES.c.course_id==cid).values(**vals)).rowcount==0: c.execute(insert(POLICIES).values(course_id=cid,**vals))
+        log(c,u['id'],'politica_academica_prueba',cid)
+    return redirect('/admin/nucleo')
+
+@app.get('/curso/{cid}/pagos')
+def academic_pay_page(req:Request,cid:str):
+    u=demo_user(req)
+    with engine.connect() as c:
+        x=getcourse(c,cid);p=policy(c,cid);a=academic_order(c,cid,u['id'])
+        rows=c.execute(select(PAYMENTS).where(PAYMENTS.c.order_id==a['id'])).mappings().all() if a else []
+        eligible=entitlement(c,cid,u['id'])
+    body=f'<h1>{esc(x["title"])}</h1><p>{esc(p["mode"])} · Total {money(p["total"])}</p><p class="info">Simulación. No transfieras ni adjuntes comprobantes reales.</p>'
+    if a:
+        body+=f'<div class="panel">Verificado: {money(a["verified"])} · Saldo: {money(a["total"]-a["verified"])}</div>'
+        body+=''.join(f'<p>{esc(v["reference"])} · {money(v["amount"])} · {esc(v["state"])}</p>' for v in rows)
+        if a['verified']<a['total'] and not (p['mode']=='member' and eligible):
+            body+=form(req,'/curso/'+cid+'/abono',field('Referencia sintética SIM-...','reference')+field('Importe de matrícula, saldo o total','amount','number',extra='required min="0.01" step="0.01"'),'Registrar comprobante de prueba')
+    elif p['total']>0 and not eligible:
+        body+=form(req,'/curso/'+cid+'/orden','','Crear una orden académica de prueba')
+    if p['mode']=='member' and not eligible: body+=link('/mi-membresia','Consultar membresía')
+    if eligible: body+=link('/curso/'+cid,'Acceder a la ficha')
+    return page(req,'Pagos académicos',body)
+
+@app.post('/curso/{cid}/orden')
+async def academic_create(req:Request,cid:str):
+    u=demo_user(req);await readform(req)
+    try:
+        with engine.begin() as c:
+            getcourse(c,cid);p=policy(c,cid)
+            if p['total']<=0 or entitlement(c,cid,u['id']): raise HTTPException(409,'No corresponde un cobro adicional.')
+            oid=uid();c.execute(insert(ACADEMIC).values(id=oid,user_id=u['id'],course_id=cid,total=p['total'],verified=0,created=now()));log(c,u['id'],'orden_academica_prueba',oid)
+    except IntegrityError: raise HTTPException(409,'Ya existe la orden académica.')
+    return redirect('/curso/'+cid+'/pagos')
+
+@app.post('/curso/{cid}/abono')
+async def report_payment(req:Request,cid:str):
+    u=demo_user(req);d=await readform(req);ref=demo_ref(d.get('reference',''));amount=cents(d.get('amount',''))
+    try:
+        with engine.begin() as c:
+            getcourse(c,cid);a=c.execute(select(ACADEMIC).where(ACADEMIC.c.user_id==u['id'],ACADEMIC.c.course_id==cid).with_for_update()).mappings().first()
+            if not a or amount<=0 or amount>a['total']-a['verified']: raise HTTPException(409,'El importe supera el saldo o no existe orden.')
+            pol=policy(c,cid);remaining=a['total']-a['verified']
+            permitted={remaining}
+            if not a['verified'] and pol['deposit']: permitted.add(pol['deposit'])
+            if amount not in permitted: raise HTTPException(400,'Registra la matrícula aprobada o el saldo total. No generes abonos adicionales.')
+            if pol['mode']=='member' and active_member(c,u['id']): raise HTTPException(409,'La membresía vigente cubre este curso. Revisa la orden con administración.')
+            if c.execute(select(PAYMENTS).where(PAYMENTS.c.order_id==a['id'],PAYMENTS.c.state=='pendiente')).first(): raise HTTPException(409,'Hay un comprobante pendiente de revisión. No repitas el depósito.')
+            # The same global reference claim is used by operations and certificates.
+            if c.execute(select(CLAIMS).where(CLAIMS.c.reference==ref)).first(): raise HTTPException(409,'Referencia ya utilizada.')
+            pid=uid();c.execute(insert(PAYMENTS).values(id=pid,order_id=a['id'],reference=ref,amount=amount,state='pendiente',created=now()));log(c,u['id'],'comprobante_academico_prueba',pid)
+    except IntegrityError: raise HTTPException(409,'Comprobante duplicado.')
+    return redirect('/curso/'+cid+'/pagos')
+
+@app.post('/admin/nucleo/pago/{pid}')
+async def reconcile_payment(req:Request,pid:str):
+    u=demo_user(req,True);d=await readform(req);amount=cents(d.get('amount',''))
+    if d.get('confirm')!='on': raise HTTPException(400,'Requiere conciliación independiente.')
+    try:
+        with engine.begin() as c:
+            p=c.execute(select(PAYMENTS).where(PAYMENTS.c.id==pid).with_for_update()).mappings().first()
+            if not p or p['state']!='pendiente' or amount!=p['amount']: raise HTTPException(409,'Pago o importe no coincide.')
+            claim(c,p['reference'],pid)
+            # Compare-and-update in SQL prevents lost balances and overpayments across concurrent reviews.
+            result=c.execute(update(ACADEMIC).where(ACADEMIC.c.id==p['order_id'],ACADEMIC.c.verified+amount<=ACADEMIC.c.total).values(verified=ACADEMIC.c.verified+amount))
+            if result.rowcount!=1: raise HTTPException(409,'El pago supera el saldo.')
+            result=c.execute(update(PAYMENTS).where(PAYMENTS.c.id==pid,PAYMENTS.c.state=='pendiente').values(state='verificado_prueba',reviewed_by=u['id'],reviewed_at=now()))
+            if result.rowcount!=1: raise HTTPException(409,'Pago ya revisado.')
+            log(c,u['id'],'conciliar_abono_prueba',pid)
+    except IntegrityError: raise HTTPException(409,'Referencia ya utilizada en REP.')
+    return redirect('/admin/nucleo')
+
+@app.post('/admin/nucleo/pago/{pid}/rechazar')
+async def reject_payment(req:Request,pid:str):
+    u=demo_user(req,True);d=await readform(req)
+    if d.get('confirm')!='on': raise HTTPException(400,'Confirme la revisión independiente.')
+    with engine.begin() as c:
+        result=c.execute(update(PAYMENTS).where(PAYMENTS.c.id==pid,PAYMENTS.c.state=='pendiente').values(state='rechazado_prueba',reviewed_by=u['id'],reviewed_at=now()))
+        if result.rowcount!=1: raise HTTPException(409,'Comprobante inexistente o ya revisado.')
+        log(c,u['id'],'rechazar_abono_prueba',pid)
+    return redirect('/admin/nucleo')
+
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,audit)
+def portable_export(c):
+    data={}
+    for table in EXPORT_TABLES:
+        columns=[x for x in table.c if not(table is users and x.name=='password')]
+        rows=[dict(x) for x in c.execute(select(*columns).order_by(*table.primary_key.columns)).mappings()]
+        if table is users and any(not x['email'].endswith('.test') for x in rows): raise HTTPException(409,'Exportación bloqueada: piloto solo sintético.')
+        data[table.name]=rows
+    payload={'format':'rep-portable-data','version':1,'synthetic_only':True,'tables':data}
+    encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
+    return {'payload':payload,'sha256':hashlib.sha256(encoded).hexdigest()}
+
+@app.get('/admin/nucleo/exportar')
+def export_core(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        if engine.dialect.name=='postgresql': c=c.execution_options(isolation_level='REPEATABLE READ')
+        with c.begin(): data=portable_export(c)
+    return JSONResponse(data,headers={'Content-Disposition':'attachment; filename="REP-datos-prueba.json"','Cache-Control':'no-store'})

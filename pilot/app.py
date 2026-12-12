@@ -76,8 +76,8 @@ def link(href,txt,style='btn secondary'): return f'<a class="{style}" href="{esc
 def page(req,title,body,status=200):
     u=req.state.user; nav='<a href="/">Catálogo</a>'
     if u:
-        nav+='<a href="/mi-espacio">Mi espacio</a><a href="/operaciones">Operaciones</a>'
-        if u['role']=='admin': nav+='<a href="/admin">Academy Admin</a><a href="/admin/operaciones">REP Admin</a>'
+        nav+='<a href="/mi-espacio">Mi espacio</a><a href="/mi-membresia">Membresía</a><a href="/operaciones">Operaciones</a>'
+        if u['role']=='admin': nav+='<a href="/admin">Academy Admin</a><a href="/admin/operaciones">REP Admin</a><a href="/admin/nucleo">REP Core</a>'
         nav+=form(req,'/salir','','Salir','compact')
     else: nav+='<a href="/ingresar">Ingresar</a><a href="/registro">Registro piloto</a>'
     return HTMLResponse(f'<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#123955"><title>{esc(title)} · REP Academy</title><style>{CSS}</style></head><body><header><nav><a href="/"><img src="/logo.png" alt="Red Ecuatoriana de Psicólogos"></a><div class="links">{nav}<a href="https://rep-plataforma.onrender.com">Portal REP ↗</a></div></nav></header><div class="banner"><strong>Piloto REP 4.1.</strong> Solo datos sintéticos .test. Sin cobros, citas reales, certificados ni remuneraciones.</div><main class="wrap">{body}</main><footer>REP Academy · Aprende. Ejerce. Crece. · <a href="/privacidad">Información de privacidad del piloto</a></footer></body></html>',status_code=status)
@@ -180,9 +180,10 @@ def course_info(c,cid,userid):
     return e,ls,done
 @app.get('/')
 def catalog(req:Request):
-    with engine.connect() as c: rows=c.execute(select(courses).where(courses.c.published==1).order_by(courses.c.title)).mappings().all()
-    hero='<section class="hero"><span class="eyebrow">Campus REP · Formación continua</span><h1>Aprende a tu ritmo.<br>Certifica tus conocimientos.</h1><p>Accede gratuitamente a las capacitaciones publicadas. La certificación es opcional y exige completar la formación y aprobar su evaluación.</p></section>'
-    tiles=''.join(f'<article class="tile"><span class="tag">{esc(x["kind"])}</span><h2>{esc(x["title"])}</h2><p class="small">{x["hours"]} horas académicas · Acceso gratuito</p><p>Certificación opcional: {money(x["price_cents"])}</p>{link("/curso/"+x["id"],"Ver capacitación","btn")}</article>' for x in rows)
+    with engine.connect() as c:
+        rows=[dict(x, access=rep_core.access_label(c,x['id'])) for x in c.execute(select(courses).where(courses.c.published==1).order_by(courses.c.title)).mappings()]
+    hero='<section class="hero"><span class="eyebrow">Campus REP · Formación continua</span><h1>Aprende a tu ritmo.<br>Certifica tus conocimientos.</h1><p>Consulta cursos abiertos, incluidos en membresía y formaciones especiales. La certificación exige cumplir las condiciones de cada programa.</p></section>'
+    tiles=''.join(f'<article class="tile"><span class="tag">{esc(x["kind"])}</span><h2>{esc(x["title"])}</h2><p class="small">{x["hours"]} horas académicas · {esc(x["access"])}</p><p>Certificación según condiciones del programa</p>{link("/curso/"+x["id"],"Ver capacitación","btn")}</article>' for x in rows)
     return page(req,'Catálogo',hero+'<h2>Capacitaciones disponibles</h2>'+('<div class="grid">'+tiles+'</div>' if rows else '<div class="panel">Estamos preparando las capacitaciones anteriores para su publicación. Todavía no hay cursos autorizados en el piloto.</div>'))
 @app.get('/mi-espacio')
 def dashboard(req:Request):
@@ -199,11 +200,11 @@ def dashboard(req:Request):
 def course_page(req:Request,cid:str):
     u=req.state.user
     with engine.connect() as c:
-        x=getcourse(c,cid);e,ls,done=course_info(c,cid,u['id'] if u else '');qs=c.scalar(select(func.count()).select_from(questions).where(questions.c.course_id==cid)); cr=c.execute(select(certs).where(certs.c.course_id==cid,certs.c.user_id==u['id'] if u else certs.c.user_id=='')).mappings().first()
-    body=f'<span class="eyebrow">{esc(x["kind"])} · Formación asincrónica</span><h1>{esc(x["title"])}</h1><div class="panel"><p>{esc(x["description"])}</p><p>{x["hours"]} horas · Acceso gratuito · Certificación opcional {money(x["price_cents"])}</p></div><h2>Programa</h2>'
-    if not e:
+        x=getcourse(c,cid);e,ls,done=course_info(c,cid,u['id'] if u else '');access=rep_core.access_label(c,cid);allowed=bool(u and rep_core.entitlement(c,cid,u['id']));policy=rep_core.policy(c,cid);qs=c.scalar(select(func.count()).select_from(questions).where(questions.c.course_id==cid)); cr=c.execute(select(certs).where(certs.c.course_id==cid,certs.c.user_id==u['id'] if u else certs.c.user_id=='')).mappings().first()
+    body=f'<span class="eyebrow">{esc(x["kind"])} · Formación asincrónica</span><h1>{esc(x["title"])}</h1><div class="panel"><p>{esc(x["description"])}</p><p>{x["hours"]} horas · {esc(access)} · {"Certificación incluida tras cumplir requisitos y pago total" if policy["cert_included"] else "Certificación opcional "+money(x["price_cents"])}</p></div><h2>Programa</h2>'
+    if not e or not allowed:
         body+='<div class="panel">'+(''.join(f'<p>{i+1}. {esc(l["title"])}</p>' for i,l in enumerate(ls)))+'</div>'
-        body+=form(req,'/curso/'+cid+'/matricula','','Inscribirme gratis') if u else link('/ingresar','Inicia sesión para inscribirte','btn')
+        body+=(form(req,'/curso/'+cid+'/matricula','','Inscribirme') if allowed else link('/curso/'+cid+'/pagos','Consultar membresía o pagos','btn')) if u else link('/ingresar','Inicia sesión para inscribirte','btn')
     else:
         body+=f'<p>Progreso declarado: {len(done)} / {len(ls)} actividades.</p>'
         for l in ls:
@@ -221,7 +222,7 @@ async def enroll_course(req:Request,cid:str):
     u=signed(req);await readform(req)
     try:
         with engine.begin() as c:
-            getcourse(c,cid);c.execute(insert(enroll).values(user_id=u['id'],course_id=cid,created=now(),score=-1))
+            getcourse(c,cid);rep_core.require_entitlement(c,cid,u['id']);c.execute(insert(enroll).values(user_id=u['id'],course_id=cid,created=now(),score=-1))
     except IntegrityError: pass
     return redirect('/curso/'+cid)
 @app.post('/actividad/{lid}/completar')
@@ -230,14 +231,14 @@ async def complete(req:Request,lid:str):
     with engine.connect() as c:
         l=c.execute(select(lessons).where(lessons.c.id==lid)).mappings().first()
         if not l: raise HTTPException(404,'Actividad no disponible.')
-        cid=l['course_id'];getcourse(c,cid);e,_,_=course_info(c,cid,u['id'])
+        cid=l['course_id'];getcourse(c,cid);rep_core.require_entitlement(c,cid,u['id']);e,_,_=course_info(c,cid,u['id'])
         if not e: raise HTTPException(403,'Debes inscribirte primero.')
     try:
         with engine.begin() as c: c.execute(insert(progress).values(user_id=u['id'],lesson_id=lid,completed=now()))
     except IntegrityError: pass
     return redirect('/curso/'+cid)
 def eligible_quiz(c,cid,u):
-    getcourse(c,cid);e,ls,done=course_info(c,cid,u['id'])
+    getcourse(c,cid);rep_core.require_entitlement(c,cid,u['id']);e,ls,done=course_info(c,cid,u['id'])
     if not e or not ls or len(done)!=len(ls): raise HTTPException(403,'Completa todas las actividades.')
     qs=c.execute(select(questions).where(questions.c.course_id==cid).order_by(questions.c.id)).mappings().all()
     if not qs: raise HTTPException(409,'Evaluación todavía no disponible.')
@@ -266,7 +267,8 @@ async def request_cert(req:Request,cid:str):
         with engine.begin() as c:
             e,qs=eligible_quiz(c,cid,u);x=getcourse(c,cid)
             if e['score']<70: raise HTTPException(403,'Debe aprobar la evaluación.')
-            c.execute(insert(certs).values(id=uid(),user_id=u['id'],course_id=cid,price_cents=x['price_cents'],status='pendiente_de_verificacion',created=now()))
+            included=rep_core.included_certificate(c,cid,u['id'])
+            c.execute(insert(certs).values(id=uid(),user_id=u['id'],course_id=cid,price_cents=0 if included else x['price_cents'],status='revision_final_sin_cobro_adicional' if included else 'pendiente_de_verificacion',created=now()))
     except IntegrityError: pass
     return redirect('/mi-espacio')
 
@@ -384,3 +386,4 @@ async def verify(req:Request,rid:str):
 
 # Register the isolated operational pilot before application startup.
 import rep_ops
+import rep_core

@@ -90,3 +90,8 @@ for k,v in {'statusCode':2,'transactionStatus':'Canceled','clientTransactionId':
 check(not payphone_match({'message':'error'},'test-order',3000,123),'respuesta de error')
 engine.dispose();root.cleanup()
 print(f'OK: {n} verificaciones de operaciones, permisos, referencias, reservas y contrato de confirmación simulado.')
+
+# Run the Core suite in a separate process with its own temporary test database.
+# The existing staging build already runs this integration-test entry point.
+import subprocess, sys
+subprocess.run([sys.executable, str(Path(__file__).with_name('test_core.py').resolve())], cwd=str(Path(__file__).resolve().parent), check=True)
