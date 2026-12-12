@@ -51,6 +51,31 @@ PAYMENTS = Table('rep_academic_payments', m,
     CheckConstraint('amount > 0'))
 
 
+EVENT_RATES = Table('rep_event_rates', m,
+    Column('course_id', ForeignKey('rep_courses.id'), primary_key=True),
+    Column('member_total', Integer, nullable=False),
+    Column('free_live', Integer, nullable=False),
+    CheckConstraint('member_total > 0'))
+EVENT_SIGNUPS = Table('rep_event_signups', m,
+    Column('user_id', ForeignKey('rep_users.id'), primary_key=True),
+    Column('course_id', ForeignKey('rep_courses.id'), primary_key=True),
+    Column('mode', String(20), nullable=False),
+    Column('member_at_signup', Integer, nullable=False),
+    Column('quoted_total', Integer, nullable=False),
+    Column('created', Integer, nullable=False),
+    CheckConstraint('quoted_total >= 0'))
+
+def event_rate(c,cid):
+    return c.execute(select(EVENT_RATES).where(EVENT_RATES.c.course_id==cid)).mappings().first()
+
+def event_signup(c,cid,userid):
+    return c.execute(select(EVENT_SIGNUPS).where(EVENT_SIGNUPS.c.course_id==cid,EVENT_SIGNUPS.c.user_id==userid)).mappings().first()
+
+def expected_total(c,cid,userid):
+    p=policy(c,cid)
+    s=event_signup(c,cid,userid)
+    return s['quoted_total'] if s and s['mode']=='academic' else p['total']
+
 def today(): return datetime.now(TZ).date().isoformat()
 def anniversary(day):
     d = date.fromisoformat(day)
@@ -81,7 +106,7 @@ def entitlement(c, cid, userid):
     if not userid: return False
     if p['mode'] == 'member' and active_member(c, userid): return True
     a = academic_order(c, cid, userid)
-    if not a or a['total'] != p['total'] or not p['total']: return False
+    if not a or a['total'] != expected_total(c,cid,userid) or not a['total']: return False
     threshold = p['deposit'] if p['mode'] == 'paid' and p['early_access'] and p['deposit'] else p['total']
     return a['verified'] >= threshold
 
@@ -98,7 +123,7 @@ def included_certificate(c,cid,userid):
     p=policy(c,cid)
     if not p['cert_included']: return False
     a=academic_order(c,cid,userid)
-    if not a or a['total']!=p['total'] or a['verified']!=a['total']:
+    if not a or a['total']!=expected_total(c,cid,userid) or a['verified']!=a['total']:
         raise HTTPException(403,'Completa el saldo verificado. La certificación ya está incluida en el precio de este programa.')
     return True
 
@@ -134,7 +159,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas'))
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -173,7 +198,7 @@ def academic_pay_page(req:Request,cid:str):
         x=getcourse(c,cid);p=policy(c,cid);a=academic_order(c,cid,u['id'])
         rows=c.execute(select(PAYMENTS).where(PAYMENTS.c.order_id==a['id'])).mappings().all() if a else []
         eligible=entitlement(c,cid,u['id'])
-    body=f'<h1>{esc(x["title"])}</h1><p>{esc(p["mode"])} · Total {money(p["total"])}</p><p class="info">Simulación. No transfieras ni adjuntes comprobantes reales.</p>'
+    body=f'<h1>{esc(x["title"])}</h1><p>{esc(p["mode"])} · Total {money(a["total"] if a else p["total"])}</p><p class="info">Simulación. No transfieras ni adjuntes comprobantes reales.</p>'
     if a:
         body+=f'<div class="panel">Verificado: {money(a["verified"])} · Saldo: {money(a["total"]-a["verified"])}</div>'
         body+=''.join(f'<p>{esc(v["reference"])} · {money(v["amount"])} · {esc(v["state"])}</p>' for v in rows)
@@ -191,6 +216,7 @@ async def academic_create(req:Request,cid:str):
     try:
         with engine.begin() as c:
             getcourse(c,cid);p=policy(c,cid)
+            if event_rate(c,cid): raise HTTPException(409,'Utiliza la inscripción interna del evento.')
             if p['total']<=0 or entitlement(c,cid,u['id']): raise HTTPException(409,'No corresponde un cobro adicional.')
             oid=uid();c.execute(insert(ACADEMIC).values(id=oid,user_id=u['id'],course_id=cid,total=p['total'],verified=0,created=now()));log(c,u['id'],'orden_academica_prueba',oid)
     except IntegrityError: raise HTTPException(409,'Ya existe la orden académica.')
@@ -243,7 +269,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -323,3 +349,83 @@ async def renew_membership(req:Request):
     except IntegrityError:
         raise HTTPException(409,'Ya existe una orden de renovación para esta vigencia.')
     return redirect('/operaciones')
+
+@app.get('/admin/inscripciones')
+def event_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        drafts=[dict(x,policy=policy(c,x['id']),rate=event_rate(c,x['id'])) for x in c.execute(select(courses).where(courses.c.published==0)).mappings() if policy(c,x['id'])['mode']=='paid']
+        rows=c.execute(select(EVENT_SIGNUPS,users.c.email,courses.c.title,ACADEMIC.c.verified).join(users,users.c.id==EVENT_SIGNUPS.c.user_id).join(courses,courses.c.id==EVENT_SIGNUPS.c.course_id).outerjoin(ACADEMIC,(ACADEMIC.c.user_id==EVENT_SIGNUPS.c.user_id)&(ACADEMIC.c.course_id==EVENT_SIGNUPS.c.course_id)).order_by(EVENT_SIGNUPS.c.created.desc()).limit(200)).mappings().all()
+    body='<h1>Inscripciones REP</h1><p class="info">Solo registros ficticios. Configura tarifas antes de publicar. La modalidad en vivo no habilita materiales privados.</p><h2>Tarifas por formación</h2>'
+    for x in drafts:
+        rate=x['rate']
+        body+=form(req,'/admin/inscripciones/'+x['id'],f'<h3>{esc(x["title"])}</h3><p>Tarifa general: {money(x["policy"]["total"])}</p>'+field('Tarifa miembro USD','member','number',str(rate['member_total']/100) if rate else '',extra='required min="0.01" step="0.01"')+'<label><input type="checkbox" name="live" '+('checked' if rate and rate['free_live'] else '')+'> Ofrecer participación en vivo gratuita</label>','Guardar tarifa')
+    body+='<h2>Últimas 200 inscripciones</h2><div class="panel">'
+    for r in rows:
+        state='Registro en vivo' if r['mode']=='live' else ('Pago completo' if r['verified']==r['quoted_total'] else 'Pago pendiente o parcial')
+        body+=f'<p>{esc(r["title"])} · {esc(r["email"])} · {"Miembro" if r["member_at_signup"] else "General"} · {money(r["quoted_total"])} · {state}</p>'
+    return page(req,'Inscripciones',body+'</div>')
+
+@app.post('/admin/inscripciones/{cid}')
+async def event_set_rate(req:Request,cid:str):
+    u=demo_user(req,True);d=await readform(req);amount=cents(d.get('member',''))
+    with engine.begin() as c:
+        draft(c,cid);p=policy(c,cid)
+        if p['mode']!='paid' or not 0<amount<=p['total'] or amount<p['deposit']:
+            raise HTTPException(400,'Tarifa incompatible con la política académica.')
+        vals=dict(member_total=amount,free_live=int(d.get('live')=='on'))
+        if not c.execute(update(EVENT_RATES).where(EVENT_RATES.c.course_id==cid).values(**vals)).rowcount:
+            c.execute(insert(EVENT_RATES).values(course_id=cid,**vals))
+        log(c,u['id'],'tarifa_evento_prueba',cid)
+    return redirect('/admin/inscripciones')
+
+@app.get('/inscripcion/{cid}')
+def event_page(req:Request,cid:str):
+    u=req.state.user
+    with engine.connect() as c:
+        x=getcourse(c,cid);p=policy(c,cid);rate=event_rate(c,cid)
+        if not rate: raise HTTPException(404,'Inscripción interna no configurada.')
+        member=bool(u and active_member(c,u['id']))
+        s=event_signup(c,cid,u['id']) if u else None
+    body=f'<h1>{esc(x["title"])}</h1><p class="info">Inscripción piloto. No se realizan cobros reales.</p><p>General {money(p["total"])} · Miembros {money(rate["member_total"])}</p>'
+    if not u:
+        body+=link('/ingresar','Iniciar sesión')+link('/registro','Crear cuenta')+link('/curso/'+cid,'Volver a la formación')
+    else:
+        body+='<p>'+('Membresía vigente verificada' if member else 'Tarifa general: sin membresía vigente')+'</p>'
+        if s:
+            body+=f'<p>Inscripción registrada · {esc(s["mode"])} · {money(s["quoted_total"])}</p>'
+            if s['mode']=='academic': body+=link('/curso/'+cid+'/pagos','Consultar pagos')
+        if not s or s['mode']=='live':
+            if not s and rate['free_live']:
+                body+=form(req,'/inscripcion/'+cid,'<input type="hidden" name="mode" value="live">','Inscripción gratuita en vivo')
+            body+=form(req,'/inscripcion/'+cid,'<input type="hidden" name="mode" value="academic">','Acceso académico '+money(rate['member_total'] if member else p['total']))
+    return page(req,'Inscripción REP',body)
+
+@app.post('/inscripcion/{cid}')
+async def event_register(req:Request,cid:str):
+    u=demo_user(req);d=await readform(req);mode=d.get('mode')
+    if u['role'] not in ('student','professional') or mode not in ('live','academic'):
+        raise HTTPException(400,'Modalidad o perfil no válido.')
+    try:
+        with engine.begin() as c:
+            c.execute(select(users.c.id).where(users.c.id==u['id']).with_for_update()).first()
+            getcourse(c,cid);p=policy(c,cid);rate=event_rate(c,cid)
+            if not rate or p['mode']!='paid' or not 0<rate['member_total']<=p['total'] or rate['member_total']<p['deposit']:
+                raise HTTPException(409,'Tarifas no configuradas correctamente.')
+            s=event_signup(c,cid,u['id'])
+            if s and (s['mode']=='academic' or mode=='live'):
+                raise HTTPException(409,'Ya tienes una inscripción en esta modalidad.')
+            if academic_order(c,cid,u['id']): raise HTTPException(409,'Ya tienes una orden académica.')
+            if mode=='live' and not rate['free_live']: raise HTTPException(403,'Modalidad gratuita no disponible.')
+            member=active_member(c,u['id'])
+            price=(rate['member_total'] if member else p['total']) if mode=='academic' else 0
+            vals=dict(mode=mode,member_at_signup=int(member),quoted_total=price,created=now())
+            if s: c.execute(update(EVENT_SIGNUPS).where(EVENT_SIGNUPS.c.course_id==cid,EVENT_SIGNUPS.c.user_id==u['id']).values(**vals))
+            else: c.execute(insert(EVENT_SIGNUPS).values(course_id=cid,user_id=u['id'],**vals))
+            if mode=='academic':
+                oid=uid()
+                c.execute(insert(ACADEMIC).values(id=oid,user_id=u['id'],course_id=cid,total=price,verified=0,created=now()))
+                log(c,u['id'],'orden_academica_evento_prueba',oid)
+            log(c,u['id'],'inscripcion_evento_prueba',cid)
+    except IntegrityError: raise HTTPException(409,'Inscripción duplicada.')
+    return redirect('/inscripcion/'+cid)
