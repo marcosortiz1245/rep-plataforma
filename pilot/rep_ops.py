@@ -14,6 +14,15 @@ PRODUCTS = {
     'marketing-inicial': ('REP Marketing 360 · implementación', 5000),
     'marketing-mes': ('REP Marketing 360 · mensualidad', 2000),
 }
+def product_for(sku):
+    if sku in PRODUCTS:
+        return PRODUCTS[sku]
+    match = re.fullmatch(r'(membresia-(?:estudiante|profesional))-ren-[0-9]{4}', sku)
+    if match:
+        label, amount = PRODUCTS[match.group(1)]
+        return label + ' · renovación ' + sku[-4:], amount
+    return ('Servicio desconocido', 0)
+
 ORDERS = Table('rep_ops_orders', m, Column('id', String(36), primary_key=True),
                Column('user_id', ForeignKey('rep_users.id'), nullable=False),
                Column('sku', String(40), nullable=False), Column('amount', Integer, nullable=False),
@@ -114,7 +123,7 @@ def operations(req: Request):
     body += '<h2>Solicitar un servicio</h2>' + form(req, '/operaciones/orden', '<label>Servicio</label><select name="sku">' + opts((k, f'{v[0]} · {money(v[1])}') for k, v in PRODUCTS.items()) + '</select>', 'Crear orden de prueba')
     body += '<h2>Mis órdenes</h2><div class="panel">'
     for r in orders:
-        body += f'<p><strong>{esc(PRODUCTS[r["sku"]][0])}</strong> · {money(r["amount"])} · {label_status(r["status"])}<br><small>Referencia: {esc(r["id"])}</small></p>'
+        body += f'<p><strong>{esc(product_for(r["sku"])[0])}</strong> · {money(r["amount"])} · {label_status(r["status"])}<br><small>Referencia: {esc(r["id"])}</small></p>'
         if r['status'] == 'solicitud':
             body += form(req, '/operaciones/orden/' + r['id'] + '/avisar', '<p>Simule que presentó un comprobante. No adjunte archivos.</p>', 'Avisar comprobante de prueba')
     body += ('<p>Sin órdenes.</p>' if not orders else '') + '</div><h2>Horarios simulados</h2><p>Sesiones virtuales de 45 minutos; sin citas clínicas reales.</p><div class="grid">'
@@ -169,7 +178,7 @@ def admin_ops(req: Request):
     body = '<section class="hero"><span class="eyebrow">REP Admin</span><h1>Control de operaciones</h1><p>Pagos, agenda y colaboración en un solo panel de prueba.</p></section>' + synthetic_notice()
     body += '<div class="grid">' + ''.join(f'<article class="tile"><span class="small">{esc(k)}</span><h2>{esc(v)}</h2></article>' for k, v in [('Órdenes recientes', len(orders)), ('Total simulado', money(total)), ('Horarios recientes', len(slots)), ('Tareas recientes', len(tasks))]) + '</div><h2>Conciliación de órdenes</h2><div class="panel">'
     for r in orders:
-        body += f'<p><strong>{esc(PRODUCTS[r["sku"]][0])}</strong> · {money(r["amount"])} · {label_status(r["status"])}<br><small>{esc(r["id"])}</small></p>'
+        body += f'<p><strong>{esc(product_for(r["sku"])[0])}</strong> · {money(r["amount"])} · {label_status(r["status"])}<br><small>{esc(r["id"])}</small></p>'
         if r['status'] == 'comprobante_pendiente_verificar':
             body += form(req, '/admin/operaciones/orden/' + r['id'] + '/revisar', field('Referencia SIM-...', 'ref') + field('Monto de prueba USD', 'amount', 'number', extra='required min="0" step="0.01"') + '<label><input type="checkbox" name="confirm" required> Confirmé el abono sintético independiente.</label>', 'Conciliar prueba')
     body += '</div><h2>Disponibilidad de prueba</h2>' + form(req, '/admin/operaciones/agenda', '<label>Profesional de prueba</label><select name="provider">' + opts((x, x) for x in PROVIDERS) + '</select>' + field('Fecha y hora en Ecuador (hora en punto)', 'start', 'datetime-local', extra='required step="3600"'), 'Crear horario de prueba') + '<div class="panel">'
