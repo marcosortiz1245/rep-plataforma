@@ -12,7 +12,7 @@ from app import (app, m, engine, users, courses, lessons, questions, enroll, pro
                  select, insert, update, func, IntegrityError, Request, HTTPException,
                  signed, readform, page, form, field, link, esc, redirect, uid, now,
                  money, log, cents, draft, getcourse)
-from rep_ops import ORDERS, CLAIMS, SLOTS, TASKS, PRODUCTS, demo_user, demo_ref, claim
+from rep_ops import ORDERS, CLAIMS, SLOTS, TASKS, PRODUCTS, product_for, demo_user, demo_ref, claim
 
 TZ = ZoneInfo('America/Guayaquil')
 TERMS = Table('rep_member_terms', m,
@@ -64,8 +64,8 @@ def active_member(c, user_id, day=None):
         CLAIMS, (CLAIMS.c.reference == ORDERS.c.reference) & (CLAIMS.c.object_id == ORDERS.c.id)).where(
         TERMS.c.user_id == user_id, ORDERS.c.user_id == user_id,
         TERMS.c.start_day <= day, TERMS.c.end_day > day, ORDERS.c.status == 'conciliado_prueba',
-        ((ORDERS.c.sku == 'membresia-estudiante') & (ORDERS.c.amount == 2000)) |
-        ((ORDERS.c.sku == 'membresia-profesional') & (ORDERS.c.amount == 6000)))
+        (((ORDERS.c.sku == 'membresia-estudiante') | ORDERS.c.sku.like('membresia-estudiante-ren-%')) & (ORDERS.c.amount == 2000)) |
+        (((ORDERS.c.sku == 'membresia-profesional') | ORDERS.c.sku.like('membresia-profesional-ren-%')) & (ORDERS.c.amount == 6000)))
     return c.execute(q.limit(1)).first() is not None
 
 def policy(c, cid):
@@ -109,13 +109,15 @@ def membership_page(req:Request):
         active=active_member(c,u['id']); terms=c.execute(select(TERMS).where(TERMS.c.user_id==u['id']).order_by(TERMS.c.start_day.desc())).mappings().all()
     body='<h1>Mi membresía REP</h1><p class="info">'+('Activa en este piloto' if active else 'Sin membresía vigente verificada')+'</p><div class="panel">'
     body+=''.join(f'<p>Desde {esc(t["start_day"])} hasta {esc(t["end_day"])} (fin exclusivo).</p>' for t in terms) or '<p>No hay vigencias autorizadas.</p>'
-    return page(req,'Membresía',body+'</div><p>Estudiante $20/año · Profesional $60/año. Únicamente órdenes y vigencias ficticias. La renovación anual requiere una futura migración de las órdenes existentes.</p>'+link('/operaciones','Consultar mis órdenes'))
+    if terms and not active and u['role'] in ('student','professional'):
+        body+=form(req,'/mi-membresia/renovar','','Solicitar renovación anual de prueba')
+    return page(req,'Membresía',body+'</div><p>Estudiante $20/año · Profesional $60/año. Únicamente órdenes y vigencias ficticias. Las renovaciones requieren una nueva orden y conciliación independiente.</p>'+link('/operaciones','Consultar mis órdenes'))
 
 @app.get('/admin/nucleo')
 def core_admin(req:Request):
     demo_user(req,True)
     with engine.connect() as c:
-        eligible=c.execute(select(ORDERS,users.c.email).join(users,ORDERS.c.user_id==users.c.id).where(ORDERS.c.status=='conciliado_prueba',ORDERS.c.sku.in_(['membresia-estudiante','membresia-profesional']),~ORDERS.c.id.in_(select(TERMS.c.order_id))).limit(100)).mappings().all()
+        eligible=c.execute(select(ORDERS,users.c.email).join(users,ORDERS.c.user_id==users.c.id).where(ORDERS.c.status=='conciliado_prueba',ORDERS.c.sku.like('membresia-%'),~ORDERS.c.id.in_(select(TERMS.c.order_id))).limit(100)).mappings().all()
         ps=c.execute(select(PAYMENTS,ACADEMIC.c.total,ACADEMIC.c.verified,users.c.email,courses.c.title).join(ACADEMIC,PAYMENTS.c.order_id==ACADEMIC.c.id).join(users,ACADEMIC.c.user_id==users.c.id).join(courses,ACADEMIC.c.course_id==courses.c.id).where(PAYMENTS.c.state=='pendiente').limit(100)).mappings().all()
         cs=[dict(x, access_policy=policy(c,x['id'])) for x in c.execute(select(courses).where(courses.c.published==0).limit(100)).mappings()]
         stats=[c.scalar(select(func.count()).select_from(t)) for t in (users,TERMS,ACADEMIC)]
@@ -141,9 +143,9 @@ async def activate_member(req:Request,oid:str):
     try:
         with engine.begin() as c:
             o=c.execute(select(ORDERS).where(ORDERS.c.id==oid).with_for_update()).mappings().first()
-            if not o or o['sku'] not in ('membresia-estudiante','membresia-profesional') or o['amount']!=PRODUCTS[o['sku']][1] or o['status']!='conciliado_prueba' or not o['reference'] or not c.execute(select(CLAIMS).where(CLAIMS.c.reference==o['reference'],CLAIMS.c.object_id==oid)).first(): raise HTTPException(409,'Orden de membresía no conciliada.')
+            if not o or not o['sku'].startswith('membresia-') or not product_for(o['sku'])[1] or o['amount']!=product_for(o['sku'])[1] or o['status']!='conciliado_prueba' or not o['reference'] or not c.execute(select(CLAIMS).where(CLAIMS.c.reference==o['reference'],CLAIMS.c.object_id==oid)).first(): raise HTTPException(409,'Orden de membresía no conciliada.')
             person=c.execute(select(users.c.email,users.c.role).where(users.c.id==o['user_id'])).first()
-            if not person or not person.email.endswith('.test') or person.role!=('student' if o['sku']=='membresia-estudiante' else 'professional'): raise HTTPException(409,'Perfil de prueba no válido.')
+            if not person or not person.email.endswith('.test') or person.role!=('student' if o['sku'].startswith('membresia-estudiante') else 'professional'): raise HTTPException(409,'Perfil de prueba no válido.')
             # Serialize activations for one user on PostgreSQL; uniqueness prevents reuse of an order.
             c.execute(select(users.c.id).where(users.c.id==o['user_id']).with_for_update()).first()
             if active_member(c,o['user_id']): raise HTTPException(409,'Ya existe una membresía vigente.')
@@ -295,3 +297,29 @@ def finance_admin(req:Request):
         body+=f'<p>{esc(title)} · {count} órdenes · total {money(n)} · verificado {money(v)} · saldo {money(n-v)}</p>'
     body+='</div><p>Los importes no constituyen facturación fiscal ni un estado contable. No se incluyen proyecciones ni devoluciones.</p>'+link('/admin/nucleo','Volver a REP Core')
     return page(req,'REP Finanzas',body)
+
+@app.post('/mi-membresia/renovar')
+async def renew_membership(req:Request):
+    u=demo_user(req);await readform(req)
+    if u['role'] not in ('student','professional'):
+        raise HTTPException(403,'Perfil no elegible.')
+    try:
+        with engine.begin() as c:
+            c.execute(select(users.c.id).where(users.c.id==u['id']).with_for_update()).first()
+            if active_member(c,u['id']):
+                raise HTTPException(409,'La membresía sigue vigente.')
+            last=c.execute(select(TERMS).where(TERMS.c.user_id==u['id']).order_by(TERMS.c.end_day.desc()).limit(1)).mappings().first()
+            if not last or last['end_day']>today():
+                raise HTTPException(409,'No existe una vigencia vencida.')
+            base='membresia-estudiante' if u['role']=='student' else 'membresia-profesional'
+            # One renewal per expired term, independent of calendar-year boundary.
+            count=c.scalar(select(func.count()).select_from(TERMS).where(TERMS.c.user_id==u['id']))
+            if not 1<=count<=9999:
+                raise HTTPException(409,'Historial requiere revisión administrativa.')
+            sku=base+'-ren-'+str(count).zfill(4)
+            oid=uid()
+            c.execute(insert(ORDERS).values(id=oid,user_id=u['id'],sku=sku,amount=product_for(sku)[1],status='solicitud',created=now()))
+            log(c,u['id'],'orden_renovacion_prueba',oid)
+    except IntegrityError:
+        raise HTTPException(409,'Ya existe una orden de renovación para esta vigencia.')
+    return redirect('/operaciones')
