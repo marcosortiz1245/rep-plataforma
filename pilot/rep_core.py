@@ -94,6 +94,42 @@ MAIL_QUEUE = Table('rep_mail_queue', m,
     Column('processed_by', ForeignKey('rep_users.id')),
     CheckConstraint("state IN ('pending_test','previewed_test','cancelled_test')"))
 
+MAIL_BATCHES = Table('rep_mail_batches', m,
+    Column('day', String(10), primary_key=True),
+    Column('created', Integer, nullable=False),
+    Column('processed_by', ForeignKey('rep_users.id'), nullable=False),
+    Column('count', Integer, nullable=False),
+    CheckConstraint('count >= 0 AND count <= 10'))
+MAIL_DELIVERIES = Table('rep_mail_deliveries', m,
+    Column('notice_id', ForeignKey('rep_mail_queue.notice_id'), primary_key=True),
+    Column('day', ForeignKey('rep_mail_batches.day'), nullable=False),
+    Column('created', Integer, nullable=False),
+    Column('state', String(30), nullable=False),
+    CheckConstraint("state = 'simulated_not_sent'"))
+
+def mail_simulate_batch(c,actor):
+    day=today()
+    try:
+        with c.begin_nested():
+            c.execute(insert(MAIL_BATCHES).values(day=day,created=now(),processed_by=actor,count=0))
+    except IntegrityError:
+        if c.execute(select(MAIL_BATCHES.c.day).where(MAIL_BATCHES.c.day==day)).first():
+            raise HTTPException(409,'Ya se ejecutó el lote de prueba de hoy.')
+        raise
+    rows=c.execute(select(MAIL_QUEUE.c.notice_id).join(NOTICES,NOTICES.c.id==MAIL_QUEUE.c.notice_id).join(users,users.c.id==NOTICES.c.user_id).where(MAIL_QUEUE.c.state=='previewed_test',users.c.email.like('%.test'),~MAIL_QUEUE.c.notice_id.in_(select(MAIL_DELIVERIES.c.notice_id))).order_by(MAIL_QUEUE.c.created,MAIL_QUEUE.c.notice_id).limit(10)).scalars().all()
+    n=0
+    for nid in rows:
+        if not c.execute(update(MAIL_QUEUE).where(MAIL_QUEUE.c.notice_id==nid,MAIL_QUEUE.c.state=='previewed_test').values(state='previewed_test')).rowcount: continue
+        try:
+            with c.begin_nested():
+                c.execute(insert(MAIL_DELIVERIES).values(notice_id=nid,day=day,created=now(),state='simulated_not_sent'))
+            n+=1
+        except IntegrityError:
+            if not c.execute(select(MAIL_DELIVERIES.c.notice_id).where(MAIL_DELIVERIES.c.notice_id==nid)).first(): raise
+    c.execute(update(MAIL_BATCHES).where(MAIL_BATCHES.c.day==day).values(count=n))
+    log(c,actor,'mail_batch_simulated',day)
+    return n
+
 def mail_enqueue(c,nid):
     try:
         with c.begin_nested():
@@ -467,7 +503,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,MAIL_BATCHES,MAIL_DELIVERIES,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -872,6 +908,7 @@ def mail_admin(req:Request):
         rows=c.execute(select(MAIL_QUEUE,NOTICES.c.subject,users.c.email).join(NOTICES,NOTICES.c.id==MAIL_QUEUE.c.notice_id).join(users,users.c.id==NOTICES.c.user_id).order_by(MAIL_QUEUE.c.created.desc(),MAIL_QUEUE.c.notice_id).limit(100)).mappings().all()
         counts=dict(c.execute(select(MAIL_QUEUE.c.state,func.count()).group_by(MAIL_QUEUE.c.state)).all())
     body='<h1>REP Mail</h1><p class="info">Transporte externo desactivado. Las vistas previas no son correos enviados.</p><p>Pendientes: '+str(counts.get('pending_test',0))+' · Revisados: '+str(counts.get('previewed_test',0))+' · Cancelados: '+str(counts.get('cancelled_test',0))+'</p>'
+    body+=link('/admin/mail/transporte','Control de transporte de prueba')
     for r in rows:
         nid=r['notice_id']
         body+='<article class="panel"><h3>'+esc(r['subject'])+'</h3><p>'+esc(r['email'])+' · '+esc(r['state'])+'</p>'+link('/admin/mail/'+nid+'/preview','Vista previa institucional')
@@ -892,6 +929,10 @@ def mail_view(req:Request,nid:str):
 @app.post('/admin/mail/{nid}/{action}')
 async def mail_review(req:Request,nid:str,action:str):
     u=demo_user(req,True);d=await readform(req)
+    if nid=='transporte' and action=='simular':
+        if d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
+        with engine.begin() as c: mail_simulate_batch(c,u['id'])
+        return redirect('/admin/mail/transporte')
     if action not in ('review','cancel') or d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
     state='previewed_test' if action=='review' else 'cancelled_test'
     with engine.begin() as c:
@@ -901,3 +942,21 @@ async def mail_review(req:Request,nid:str,action:str):
             raise HTTPException(409,'El mensaje ya fue revisado o cancelado.')
         log(c,u['id'],'mail_'+state,nid)
     return redirect('/admin/mail')
+
+@app.get('/admin/mail/transporte')
+def mail_transport(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        batches=c.execute(select(MAIL_BATCHES).order_by(MAIL_BATCHES.c.day.desc()).limit(30)).mappings().all()
+        n=c.scalar(select(func.count()).select_from(MAIL_DELIVERIES))
+    body='<h1>REP Mail · Transporte de prueba</h1><p class="info">Simulador sin conexión SMTP ni API externa. No entrega correos. Máximo 10 mensajes revisados por día de Ecuador.</p><p>Entregas simuladas: '+str(n)+'</p>'
+    body+=form(req,'/admin/mail/transporte/simular','<label><input type="checkbox" name="confirm" required> Confirmo que el lote es sintético y no se enviará.</label>','Simular lote diario')
+    for b in batches: body+='<p>'+esc(b['day'])+' · '+str(b['count'])+' mensajes simulados, no enviados</p>'
+    return page(req,'Transporte REP Mail',body)
+
+@app.post('/admin/mail/transporte/simular')
+async def mail_transport_batch(req:Request):
+    u=demo_user(req,True);d=await readform(req)
+    if d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
+    with engine.begin() as c: mail_simulate_batch(c,u['id'])
+    return redirect('/admin/mail/transporte')
