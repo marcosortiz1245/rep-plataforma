@@ -538,7 +538,28 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,MAIL_BATCHES,MAIL_DELIVERIES,MAIL_PROBES,audit)
+MIGRATION_BATCHES=Table('rep_migration_batches',m,
+    Column('id',String(36),primary_key=True),
+    Column('digest',String(64),unique=True,nullable=False),
+    Column('source',String(150),nullable=False),
+    Column('created',Integer,nullable=False),
+    Column('actor',ForeignKey('rep_users.id'),nullable=False),
+    Column('state',String(20),nullable=False),
+    Column('reviewed_by',ForeignKey('rep_users.id')),
+    Column('reviewed_at',Integer),
+    CheckConstraint("state IN ('pending','reviewed','rejected')"))
+MIGRATION_ROWS=Table('rep_migration_rows',m,
+    Column('id',String(36),primary_key=True),
+    Column('batch_id',ForeignKey('rep_migration_batches.id'),nullable=False),
+    Column('line',Integer,nullable=False),
+    Column('email',String(200),nullable=False),
+    Column('name',String(150),nullable=False),
+    Column('category',String(30),nullable=False),
+    Column('reference',String(150),nullable=False),
+    Column('state',String(30),nullable=False),
+    UniqueConstraint('batch_id','line'))
+
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,MAIL_QUEUE,MAIL_BATCHES,MAIL_DELIVERIES,MAIL_PROBES,MIGRATION_BATCHES,MIGRATION_ROWS,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -1060,3 +1081,80 @@ def gmail_admin(req:Request):
         body+=form(req,'/admin/mail/gmail/probar','<label><input type="checkbox" name="confirm" required> Autorizar un mensaje técnico a la propia cuenta REP.</label>','Ejecutar prueba interna')
     for r in rows: body+='<p>'+esc(r['day'])+' · '+esc(r['state'])+'</p>'
     return page(req,'Conexión Gmail',body)
+
+def migration_parse(raw):
+    import csv,io,re
+    if not raw or len(raw.encode('utf-8'))>100000: raise HTTPException(400,'CSV vacío o demasiado grande.')
+    reader=csv.DictReader(io.StringIO(raw.lstrip('\ufeff')),strict=True)
+    if reader.fieldnames!=['email','name','category','reference']:
+        raise HTTPException(400,'Encabezado requerido: email,name,category,reference.')
+    out=[]
+    try:
+        for row in reader:
+            if len(out)>=500 or None in row or any(v is None for v in row.values()): raise HTTPException(400,'Máximo 500 filas completas.')
+            email=row['email'].strip().lower(); name=row['name'].strip(); category=row['category'].strip(); ref=row['reference'].strip()
+            if not re.fullmatch(r'[a-z0-9._+-]+@[a-z0-9.-]+\.test',email) or len(email)>200:
+                raise HTTPException(400,'Solo correos sintéticos .test. No cargue datos reales.')
+            if not name.startswith('QA ') or len(name)>150 or category not in ('member_student','member_professional','participant','payment','certificate','course') or not ref.startswith('QA-') or len(ref)>150:
+                raise HTTPException(400,'Campos sintéticos inválidos. Use nombre QA y referencia QA-.')
+            out.append(dict(email=email,name=name,category=category,reference=ref))
+    except csv.Error: raise HTTPException(400,'CSV inválido.')
+    if not out: raise HTTPException(400,'No hay filas.')
+    return out
+
+@app.get('/admin/migracion')
+def migration_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        batches=c.execute(select(MIGRATION_BATCHES).order_by(MIGRATION_BATCHES.c.created.desc()).limit(50)).mappings().all()
+    body='<h1>REP Migration 4.12</h1><p class="info">Zona de revisión sintética. No crea usuarios, pagos, matrículas ni certificados.</p><p>CSV: email,name,category,reference. Solo nombres QA, correos .test y referencias QA-.</p>'
+    body+=form(req,'/admin/migracion/preparar','<label>Fuente de prueba</label><input name="source" required maxlength="150" placeholder="QA Sheets"><label>CSV sintético</label><textarea name="csv" required rows="8"></textarea>','Preparar revisión')
+    for b in batches: body+='<p>'+link('/admin/migracion/'+b['id'],b['source'])+' · '+esc(b['state'])+'</p>'
+    return page(req,'REP Migration',body)
+
+@app.post('/admin/migracion/preparar')
+async def migration_stage(req:Request):
+    u=demo_user(req,True);d=await readform(req);source=d.get('source','').strip()
+    if not source.startswith('QA ') or len(source)>150: raise HTTPException(400,'Fuente sintética QA requerida.')
+    rows=migration_parse(d.get('csv',''))
+    digest=hashlib.sha256(json.dumps(rows,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    bid=uid()
+    try:
+        with engine.begin() as c:
+            c.execute(insert(MIGRATION_BATCHES).values(id=bid,digest=digest,source=source,created=now(),actor=u['id'],state='pending'))
+            seen=set()
+            for i,row in enumerate(rows,2):
+                key=(row['email'],row['category'],row['reference'])
+                exists=c.execute(select(users.c.id).where(func.lower(users.c.email)==row['email'])).first()
+                previous=c.execute(select(MIGRATION_ROWS.c.id).where(MIGRATION_ROWS.c.email==row['email'],MIGRATION_ROWS.c.category==row['category'],MIGRATION_ROWS.c.reference==row['reference'])).first()
+                state='duplicate' if key in seen or previous else 'existing_account' if exists else 'new_review'
+                seen.add(key)
+                c.execute(insert(MIGRATION_ROWS).values(id=uid(),batch_id=bid,line=i,state=state,**row))
+            log(c,u['id'],'migration_stage_test',bid)
+    except IntegrityError: raise HTTPException(409,'Lote repetido o conflicto de registro.')
+    return redirect('/admin/migracion/'+bid)
+
+@app.get('/admin/migracion/{bid}')
+def migration_detail(req:Request,bid:str):
+    demo_user(req,True)
+    with engine.connect() as c:
+        b=c.execute(select(MIGRATION_BATCHES).where(MIGRATION_BATCHES.c.id==bid)).mappings().first()
+        if not b: raise HTTPException(404,'Lote no disponible.')
+        rows=c.execute(select(MIGRATION_ROWS).where(MIGRATION_ROWS.c.batch_id==bid).order_by(MIGRATION_ROWS.c.line)).mappings().all()
+    body='<h1>Revisión de lote</h1><p>'+esc(b['source'])+' · '+esc(b['state'])+'</p>'
+    for state in ('new_review','existing_account','duplicate'):
+        body+='<p>'+esc(state)+': '+str(sum(r['state']==state for r in rows))+'</p>'
+    for r in rows: body+='<p>'+str(r['line'])+' · '+esc(r['email'])+' · '+esc(r['category'])+' · '+esc(r['reference'])+' · '+esc(r['state'])+'</p>'
+    if b['state']=='pending':
+        body+=form(req,'/admin/migracion/'+bid+'/revisar','<label><select name="decision"><option value="reviewed">Revisión completada</option><option value="rejected">Rechazar lote</option></select></label><label><input type="checkbox" name="confirm" required> Confirmo revisión sin importar datos.</label>','Registrar decisión')
+    return page(req,'Revisión de migración',body)
+
+@app.post('/admin/migracion/{bid}/revisar')
+async def migration_review(req:Request,bid:str):
+    u=demo_user(req,True);d=await readform(req);state=d.get('decision')
+    if state not in ('reviewed','rejected') or d.get('confirm')!='on': raise HTTPException(400,'Confirmación requerida.')
+    with engine.begin() as c:
+        if not c.execute(update(MIGRATION_BATCHES).where(MIGRATION_BATCHES.c.id==bid,MIGRATION_BATCHES.c.state=='pending').values(state=state,reviewed_by=u['id'],reviewed_at=now())).rowcount:
+            raise HTTPException(409,'Lote no disponible o ya revisado.')
+        log(c,u['id'],'migration_'+state,bid)
+    return redirect('/admin/migracion/'+bid)
