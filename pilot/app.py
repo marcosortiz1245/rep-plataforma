@@ -76,7 +76,7 @@ def link(href,txt,style='btn secondary'): return f'<a class="{style}" href="{esc
 def page(req,title,body,status=200):
     u=req.state.user; nav='<a href="/">Catálogo</a>'
     if u:
-        nav+='<a href="/mi-espacio">Mi espacio</a><a href="/mis-notificaciones">Notificaciones</a><a href="/mis-certificados">Certificados</a><a href="/mi-membresia">Membresía</a><a href="/operaciones">Operaciones</a>'
+        nav+='<a href="/mi-espacio">Mi espacio</a><a href="/mis-notificaciones">Notificaciones</a><a href="/mis-certificados">Certificados</a><a href="/mi-plan-academico">Mi plan</a><a href="/mi-membresia">Membresía</a><a href="/operaciones">Operaciones</a>'
         if u['role']=='admin': nav+='<a href="/admin">Academy Admin</a><a href="/admin/operaciones">REP Admin</a><a href="/admin/nucleo">REP Core</a><a href="/admin/inscripciones">Inscripciones</a><a href="/admin/certificacion">REP Signature</a>'
         nav+=form(req,'/salir','','Salir','compact')
     else: nav+='<a href="/ingresar">Ingresar</a><a href="/registro">Registro piloto</a>'
@@ -211,6 +211,7 @@ def course_page(req:Request,cid:str):
         body+='<div class="panel">'+(''.join(f'<p>{i+1}. {esc(l["title"])}</p>' for i,l in enumerate(ls)))+'</div>'
         body+=(form(req,'/curso/'+cid+'/matricula','','Inscribirme') if allowed else link('/inscripcion/'+cid if event_rate else '/curso/'+cid+'/pagos','Inscribirme y consultar tarifas' if event_rate else 'Consultar membresía o pagos','btn')) if u else link('/ingresar','Inicia sesión para inscribirte','btn')
     else:
+        body+=form(req,'/curso/'+cid+'/iniciar-plan','','Iniciar o consultar mi planificación académica')
         body+=f'<p>Progreso declarado: {len(done)} / {len(ls)} actividades.</p>'
         for l in ls:
             body+=f'<div class="panel"><h3>{esc(l["title"])}</h3><p style="white-space:pre-wrap">{esc(l["body"])}</p>'+(f'<p><a href="{esc(l["link"])}" target="_blank" rel="noopener noreferrer">Abrir material autorizado ↗</a></p>' if l['link'] else '')
@@ -230,6 +231,17 @@ async def enroll_course(req:Request,cid:str):
             getcourse(c,cid);rep_core.require_entitlement(c,cid,u['id']);c.execute(insert(enroll).values(user_id=u['id'],course_id=cid,created=now(),score=-1))
     except IntegrityError: pass
     return redirect('/curso/'+cid)
+
+@app.post('/curso/{cid}/iniciar-plan')
+async def start_coach_plan(req:Request,cid:str):
+    u=signed(req);await readform(req)
+    with engine.begin() as c:
+        getcourse(c,cid);rep_core.require_entitlement(c,cid,u['id'])
+        e,_,_=course_info(c,cid,u['id'])
+        if not e: raise HTTPException(403,'Primero debes matricularte.')
+        rep_core.coach_start(c,u['id'],cid)
+    return redirect('/mi-plan-academico')
+
 @app.post('/actividad/{lid}/completar')
 async def complete(req:Request,lid:str):
     u=signed(req);await readform(req)
@@ -239,7 +251,10 @@ async def complete(req:Request,lid:str):
         cid=l['course_id'];getcourse(c,cid);rep_core.require_entitlement(c,cid,u['id']);e,_,_=course_info(c,cid,u['id'])
         if not e: raise HTTPException(403,'Debes inscribirte primero.')
     try:
-        with engine.begin() as c: c.execute(insert(progress).values(user_id=u['id'],lesson_id=lid,completed=now()))
+        with engine.begin() as c:
+            rep_core.coach_start(c,u['id'],cid)
+            c.execute(insert(progress).values(user_id=u['id'],lesson_id=lid,completed=now()))
+            rep_core.coach_review(c,u['id'],cid)
     except IntegrityError: pass
     return redirect('/curso/'+cid)
 def eligible_quiz(c,cid,u):
@@ -264,6 +279,7 @@ async def grade(req:Request,cid:str):
         if any(d.get('q_'+q['id']) not in ('a','b','c') for q in qs): raise HTTPException(400,'Responde todas las preguntas.')
         result=100*sum(d.get('q_'+q['id'])==q['correct'] for q in qs)//len(qs)
         c.execute(update(enroll).where(enroll.c.user_id==u['id'],enroll.c.course_id==cid,enroll.c.score<result).values(score=result))
+        rep_core.coach_review(c,u['id'],cid)
     return redirect('/curso/'+cid)
 @app.post('/curso/{cid}/certificado')
 async def request_cert(req:Request,cid:str):
