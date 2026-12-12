@@ -77,10 +77,10 @@ def page(req,title,body,status=200):
     u=req.state.user; nav='<a href="/">Catálogo</a>'
     if u:
         nav+='<a href="/mi-espacio">Mi espacio</a><a href="/mi-membresia">Membresía</a><a href="/operaciones">Operaciones</a>'
-        if u['role']=='admin': nav+='<a href="/admin">Academy Admin</a><a href="/admin/operaciones">REP Admin</a><a href="/admin/nucleo">REP Core</a>'
+        if u['role']=='admin': nav+='<a href="/admin">Academy Admin</a><a href="/admin/operaciones">REP Admin</a><a href="/admin/nucleo">REP Core</a><a href="/admin/inscripciones">Inscripciones</a>'
         nav+=form(req,'/salir','','Salir','compact')
     else: nav+='<a href="/ingresar">Ingresar</a><a href="/registro">Registro piloto</a>'
-    return HTMLResponse(f'<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#123955"><title>{esc(title)} · REP Academy</title><style>{CSS}</style></head><body><header><nav><a href="/"><img src="/logo.png" alt="Red Ecuatoriana de Psicólogos"></a><div class="links">{nav}<a href="https://rep-plataforma.onrender.com">Portal REP ↗</a></div></nav></header><div class="banner"><strong>Piloto REP 4.1.</strong> Solo datos sintéticos .test. Sin cobros, citas reales, certificados ni remuneraciones.</div><main class="wrap">{body}</main><footer>REP Academy · Aprende. Ejerce. Crece. · <a href="/privacidad">Información de privacidad del piloto</a></footer></body></html>',status_code=status)
+    return HTMLResponse(f'<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#123955"><title>{esc(title)} · REP Academy</title><style>{CSS}</style></head><body><header><nav><a href="/"><img src="/logo.png" alt="Red Ecuatoriana de Psicólogos"></a><div class="links">{nav}<a href="https://rep-plataforma.onrender.com">Portal REP ↗</a></div></nav></header><div class="banner"><strong>Piloto REP 4.7.</strong> Solo datos sintéticos .test. Sin cobros, citas reales, certificados ni remuneraciones.</div><main class="wrap">{body}</main><footer>REP Academy · Aprende. Ejerce. Crece. · <a href="/privacidad">Información de privacidad del piloto</a></footer></body></html>',status_code=status)
 def error(req,message,status=400): return page(req,'Aviso',f'<div class="narrow panel"><h1>Aviso</h1><p class="error">{esc(message)}</p>{link("/","Volver al catálogo")}</div>',status)
 def redirect(path): return RedirectResponse(path,status_code=303)
 @app.middleware('http')
@@ -200,11 +200,13 @@ def dashboard(req:Request):
 def course_page(req:Request,cid:str):
     u=req.state.user
     with engine.connect() as c:
-        x=getcourse(c,cid);e,ls,done=course_info(c,cid,u['id'] if u else '');access=rep_core.access_label(c,cid);allowed=bool(u and rep_core.entitlement(c,cid,u['id']));policy=rep_core.policy(c,cid);qs=c.scalar(select(func.count()).select_from(questions).where(questions.c.course_id==cid)); cr=c.execute(select(certs).where(certs.c.course_id==cid,certs.c.user_id==u['id'] if u else certs.c.user_id=='')).mappings().first()
+        x=getcourse(c,cid);event_rate=rep_core.event_rate(c,cid);e,ls,done=course_info(c,cid,u['id'] if u else '');access=rep_core.access_label(c,cid);allowed=bool(u and rep_core.entitlement(c,cid,u['id']));policy=rep_core.policy(c,cid);qs=c.scalar(select(func.count()).select_from(questions).where(questions.c.course_id==cid)); cr=c.execute(select(certs).where(certs.c.course_id==cid,certs.c.user_id==u['id'] if u else certs.c.user_id=='')).mappings().first()
     body=f'<span class="eyebrow">{esc(x["kind"])} · Formación asincrónica</span><h1>{esc(x["title"])}</h1><div class="panel"><p>{esc(x["description"])}</p><p>{x["hours"]} horas · {esc(access)} · {"Certificación incluida tras cumplir requisitos y pago total" if policy["cert_included"] else "Certificación opcional "+money(x["price_cents"])}</p></div><h2>Programa</h2>'
+    if event_rate:
+        body+=link('/inscripcion/'+cid,'Inscripción y tarifas','btn')
     if not e or not allowed:
         body+='<div class="panel">'+(''.join(f'<p>{i+1}. {esc(l["title"])}</p>' for i,l in enumerate(ls)))+'</div>'
-        body+=(form(req,'/curso/'+cid+'/matricula','','Inscribirme') if allowed else link('/curso/'+cid+'/pagos','Consultar membresía o pagos','btn')) if u else link('/ingresar','Inicia sesión para inscribirte','btn')
+        body+=(form(req,'/curso/'+cid+'/matricula','','Inscribirme') if allowed else link('/inscripcion/'+cid if event_rate else '/curso/'+cid+'/pagos','Inscribirme y consultar tarifas' if event_rate else 'Consultar membresía o pagos','btn')) if u else link('/ingresar','Inicia sesión para inscribirte','btn')
     else:
         body+=f'<p>Progreso declarado: {len(done)} / {len(ls)} actividades.</p>'
         for l in ls:
