@@ -107,7 +107,7 @@ def entitlement(c, cid, userid):
     if p['mode'] == 'member' and active_member(c, userid): return True
     a = academic_order(c, cid, userid)
     if not a or a['total'] != expected_total(c,cid,userid) or not a['total']: return False
-    threshold = p['deposit'] if p['mode'] == 'paid' and p['early_access'] and p['deposit'] else p['total']
+    threshold = p['deposit'] if p['mode'] == 'paid' and p['early_access'] and p['deposit'] else a['total']
     return a['verified'] >= threshold
 
 def access_label(c,cid):
