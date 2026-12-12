@@ -263,7 +263,20 @@ with TestClient(app) as admin, TestClient(app) as student, TestClient(app) as pr
     check('SIN VALIDEZ DOCUMENTAL' in extracted,'PDF demo disclaimer')
     check(code in extracted,'PDF validation code')
     check(admin.get('/certificacion/descargar/'+code).status_code==200,'admin PDF')
+    from PIL import Image
+    social='/certificacion/social/'+code
+    check(post(guest,social,layout='square',confirm='on').status_code==401,'anonymous social blocked')
+    check(post(other,social,layout='square',confirm='on').status_code==404,'other student social blocked')
+    check(post(admin,social,layout='square',confirm='on').status_code==404,'admin cannot download social on behalf')
+    check(post(pro,social,layout='square').status_code==400,'social consent')
+    check(post(pro,social,layout='invalid',confirm='on').status_code==400,'social layout validation')
+    for layout,size in [('square',(1080,1080)),('landscape',(1200,627))]:
+        image=post(pro,social,layout=layout,confirm='on')
+        check(image.status_code==200 and image.headers['content-type']=='image/png','social image response')
+        check(Image.open(BytesIO(image.content)).size==size,'social dimensions')
+        check('no-store' in image.headers['cache-control'],'social private cache')
     check(post(admin,'/admin/certificacion/revocar/'+code,reason='Prueba').status_code==303,'revoke')
+    check(post(pro,social,layout='square',confirm='on').status_code==409,'revoked social blocked')
     check(pro.get('/certificacion/descargar/'+code).status_code==409,'revoked PDF blocked')
     check('REVOCADO' in pro.get('/certificacion/validar/'+code).text,'revocation visible')
     from rep_core import COACH_PLANS
