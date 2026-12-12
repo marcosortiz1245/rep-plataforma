@@ -113,6 +113,94 @@ CERT_REGISTRY = Table('rep_certificate_registry', m,
     Column('revoked_by', ForeignKey('rep_users.id')),
     Column('reason', String(500)))
 
+COACH_PLANS = Table('rep_coach_plans', m,
+    Column('user_id', ForeignKey('rep_users.id'), primary_key=True),
+    Column('course_id', ForeignKey('rep_courses.id'), primary_key=True),
+    Column('start_day', String(10), nullable=False),
+    Column('target_day', String(10), nullable=False),
+    Column('daily_hours', Integer, nullable=False),
+    CheckConstraint('daily_hours > 0 AND daily_hours <= 8'),
+    CheckConstraint('start_day <= target_day'))
+
+def coach_start(c,userid,cid):
+    from datetime import timedelta
+    if not entitlement(c,cid,userid): return
+    if c.execute(select(COACH_PLANS).where(COACH_PLANS.c.user_id==userid,COACH_PLANS.c.course_id==cid)).first(): return
+    course=getcourse(c,cid)
+    days=max(1,(course['hours']+7)//8)
+    # Longer programs require a separate approved schedule; do not compress hours.
+    if days>30: return
+    start=date.fromisoformat(today())
+    end=start+timedelta(days=days-1)
+    try:
+        with c.begin_nested():
+            c.execute(insert(COACH_PLANS).values(user_id=userid,course_id=cid,start_day=start.isoformat(),target_day=end.isoformat(),daily_hours=8))
+    except IntegrityError:
+        if not c.execute(select(COACH_PLANS).where(COACH_PLANS.c.user_id==userid,COACH_PLANS.c.course_id==cid)).first(): raise
+    notify(c,userid,'coach_inicio',cid,'Comienza tu formación REP','Tu fecha prevista de finalización es '+end.isoformat()+'. Avanza a tu ritmo según las actividades del curso.','/curso/'+cid)
+
+def coach_review(c,userid,cid):
+    plan=c.execute(select(COACH_PLANS).where(COACH_PLANS.c.user_id==userid,COACH_PLANS.c.course_id==cid)).mappings().first()
+    if not plan or not entitlement(c,cid,userid): return
+    x=getcourse(c,cid)
+    e=c.execute(select(enroll).where(enroll.c.user_id==userid,enroll.c.course_id==cid)).mappings().first()
+    if not e: return
+    ls=c.execute(select(lessons.c.id).where(lessons.c.course_id==cid)).scalars().all()
+    completed=c.execute(select(progress.c.completed).where(progress.c.user_id==userid,progress.c.lesson_id.in_(ls))).scalars().all()
+    pct=len(completed)*100//len(ls) if ls else 0
+    href='/curso/'+cid
+    if e['score']>=70 and pct==100:
+        notify(c,userid,'coach_aprobado',cid,'¡Formación aprobada!', 'Revisa los requisitos de certificación de '+x['title']+'.',href)
+        return
+    for milestone in (25,50,75):
+        if pct>=milestone and pct<100:
+            notify(c,userid,'coach_avance',cid+':'+str(milestone),'¡Avance académico del '+str(milestone)+'%!', 'Continúa con las actividades de '+x['title']+'.',href)
+    if pct==100:
+        notify(c,userid,'coach_evaluacion',cid,'Completa tu evaluación académica','Ya terminaste las actividades. Revisa la evaluación pendiente.',href)
+        return
+    day=date.fromisoformat(today())
+    last=datetime.fromtimestamp(max(completed+[e['created']]),TZ).date()
+    # Do not treat delayed first access as inactivity before the plan starts.
+    last=max(last,date.fromisoformat(plan['start_day']))
+    idle=(day-last).days
+    if not completed and idle>=1:
+        notify(c,userid,'coach_sin_inicio',cid,'Tu formación te espera','Comienza tu primera actividad de '+x['title']+'.',href)
+    elif completed and idle>=3:
+        notify(c,userid,'coach_inactividad',cid+':'+last.isoformat(),'Retoma tu formación','Has pasado tres días o más sin registrar actividades. Continúa cuando puedas.',href)
+    remaining=(date.fromisoformat(plan['target_day'])-day).days
+    if remaining in (7,3,0):
+        notify(c,userid,'coach_plazo',cid+':'+str(remaining),'Recordatorio de tu planificación','Días restantes previstos: '+str(remaining)+'. Revisa tus actividades pendientes.',href)
+    if remaining<0:
+        notify(c,userid,'coach_extension',cid,'Revisa tu planificación','El plazo orientativo terminó. Puedes continuar; el certificado reflejará las fechas reales.',href)
+
+@app.get('/mi-plan-academico')
+def coach_page(req:Request):
+    u=demo_user(req)
+    with engine.begin() as c:
+        rows=c.execute(select(COACH_PLANS,courses.c.title).join(courses,courses.c.id==COACH_PLANS.c.course_id).where(COACH_PLANS.c.user_id==u['id'],courses.c.published==1)).mappings().all()
+        body='<h1>REP Academic Coach</h1><p class="info">Planificación orientativa. No acredita horas realizadas ni modifica fechas de certificados.</p>'
+        for p in rows:
+            if not entitlement(c,p['course_id'],u['id']): continue
+            coach_review(c,u['id'],p['course_id'])
+            body+=f'<article class="panel"><h3>{esc(p["title"])}</h3><p>Inicio: {esc(p["start_day"])} · Meta: {esc(p["target_day"])}</p>'+link('/curso/'+p['course_id'],'Continuar formación')+'</article>'
+    return page(req,'Mi plan académico',body)
+
+@app.post('/admin/coach/revisar')
+async def coach_scan(req:Request):
+    u=demo_user(req,True);await readform(req)
+    with engine.begin() as c:
+        rows=c.execute(select(COACH_PLANS).join(courses,courses.c.id==COACH_PLANS.c.course_id).where(courses.c.published==1)).mappings().all()
+        for p in rows: coach_review(c,p['user_id'],p['course_id'])
+        log(c,u['id'],'coach_revision_prueba','coach')
+    return redirect('/admin/coach')
+
+@app.get('/admin/coach')
+def coach_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        n=c.scalar(select(func.count()).select_from(COACH_PLANS))
+    return page(req,'REP Academic Coach',f'<h1>REP Academic Coach</h1><p>Planes registrados: {n}</p><p class="info">Recordatorios internos. Revisión manual de prueba; sin correos externos.</p>'+form(req,'/admin/coach/revisar','','Revisar planes ahora'))
+
 def event_rate(c,cid):
     return c.execute(select(EVENT_RATES).where(EVENT_RATES.c.course_id==cid)).mappings().first()
 
@@ -207,7 +295,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones')+link('/admin/certificacion','REP Signature'))
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones')+link('/admin/certificacion','REP Signature')+link('/admin/coach','Academic Coach'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -331,7 +419,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
