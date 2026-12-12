@@ -76,7 +76,7 @@ def link(href,txt,style='btn secondary'): return f'<a class="{style}" href="{esc
 def page(req,title,body,status=200):
     u=req.state.user; nav='<a href="/">Catálogo</a>'
     if u:
-        nav+='<a href="/mi-espacio">Mi espacio</a><a href="/mi-membresia">Membresía</a><a href="/operaciones">Operaciones</a>'
+        nav+='<a href="/mi-espacio">Mi espacio</a><a href="/mis-notificaciones">Notificaciones</a><a href="/mi-membresia">Membresía</a><a href="/operaciones">Operaciones</a>'
         if u['role']=='admin': nav+='<a href="/admin">Academy Admin</a><a href="/admin/operaciones">REP Admin</a><a href="/admin/nucleo">REP Core</a><a href="/admin/inscripciones">Inscripciones</a>'
         nav+=form(req,'/salir','','Salir','compact')
     else: nav+='<a href="/ingresar">Ingresar</a><a href="/registro">Registro piloto</a>'
@@ -144,7 +144,10 @@ async def register(req:Request):
     name=d.get('name','').strip(); pw=d.get('password',''); role=d.get('role','')
     if not valid_email(email) or not email.endswith('.test') or not 1<=len(name)<=100 or not 12<=len(pw)<=128 or role not in ('student','professional') or d.get('consent')!='on': return error(req,'Revise los datos y requisitos de registro.')
     try:
-        with engine.begin() as c: c.execute(insert(users).values(id=uid(),name=name,email=email,password=hashpw(pw),role=role,created=now()))
+        with engine.begin() as c:
+            userid=uid()
+            c.execute(insert(users).values(id=userid,name=name,email=email,password=hashpw(pw),role=role,created=now()))
+            rep_core.notify(c,userid,'cuenta',userid,'Bienvenido a REP','Tu cuenta de prueba está registrada.','/mi-espacio')
     except IntegrityError: return error(req,'No se pudo registrar la cuenta. Si ya tiene una, inicie sesión.')
     return redirect('/ingresar')
 @app.get('/ingresar')
