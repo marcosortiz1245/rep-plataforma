@@ -95,6 +95,24 @@ def notify(c,userid,kind,key,subject,message,href):
         if not c.execute(select(NOTICES.c.id).where(NOTICES.c.user_id==userid,NOTICES.c.kind==kind,NOTICES.c.event_key==key)).first():
             raise
 
+CERT_METADATA = Table('rep_certificate_metadata', m,
+    Column('course_id', ForeignKey('rep_courses.id'), primary_key=True),
+    Column('start_day', String(10), nullable=False),
+    Column('end_day', String(10), nullable=False),
+    Column('modality', String(20), nullable=False),
+    Column('syllabus', String(8000), nullable=False),
+    Column('competencies', String(4000), nullable=False),
+    CheckConstraint('start_day <= end_day'))
+CERT_REGISTRY = Table('rep_certificate_registry', m,
+    Column('id', String(36), primary_key=True),
+    Column('request_id', ForeignKey('rep_certificate_requests.id'), nullable=False, unique=True),
+    Column('snapshot', String(20000), nullable=False),
+    Column('issued_by', ForeignKey('rep_users.id'), nullable=False),
+    Column('created', Integer, nullable=False),
+    Column('revoked_at', Integer),
+    Column('revoked_by', ForeignKey('rep_users.id')),
+    Column('reason', String(500)))
+
 def event_rate(c,cid):
     return c.execute(select(EVENT_RATES).where(EVENT_RATES.c.course_id==cid)).mappings().first()
 
@@ -189,7 +207,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones'))
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones')+link('/admin/certificacion','REP Signature'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -313,7 +331,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -586,3 +604,106 @@ def notices_admin(req:Request):
     for r in rows:
         body+=f'<article class="panel"><h3>{esc(r["subject"])}</h3><p>{esc(r["email"])} · {"Leída" if r["read_at"] else "No leída"} · Sin envío externo</p><p>{esc(r["message"])}</p></article>'
     return page(req,'Administración de notificaciones',body)
+
+@app.get('/admin/certificacion')
+def signature_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        cs=c.execute(select(courses).where(courses.c.published==1).order_by(courses.c.title)).mappings().all()
+        rs=c.execute(select(certs,users.c.name,courses.c.title).join(users,users.c.id==certs.c.user_id).join(courses,courses.c.id==certs.c.course_id).where(certs.c.status.in_(['pago_verificado_revision_final','revision_final_sin_cobro_adicional']))).mappings().all()
+        regs=c.execute(select(CERT_REGISTRY).order_by(CERT_REGISTRY.c.created.desc()).limit(100)).mappings().all()
+    body='<h1>REP Signature</h1><p class="info">Registro de demostración. No emite certificados oficiales ni firmas electrónicas.</p><h2>Ficha académica de certificación</h2>'
+    for x in cs:
+        body+=form(req,'/admin/certificacion/ficha/'+x['id'],f'<h3>{esc(x["title"])}</h3>'+field('Inicio','start','date')+field('Finalización','end','date')+'<label>Modalidad</label><select name="modality"><option>Virtual</option><option>Presencial</option><option>Híbrida</option></select><label>Temario completo</label><textarea name="syllabus" required maxlength="8000"></textarea><label>Competencias</label><textarea name="competencies" required maxlength="4000"></textarea>','Guardar ficha de prueba')
+    body+='<h2>Solicitudes elegibles para revisión</h2>'
+    for r in rs:
+        body+=form(req,'/admin/certificacion/emitir/'+r['id'],f'<p>{esc(r["name"])} · {esc(r["title"])}</p><label><input type="checkbox" name="confirm" required> Confirmo revisión académica, fechas, horas y requisitos de prueba.</label>','Registrar certificado de demostración')
+    body+='<h2>Registro y revocación</h2>'
+    for r in regs:
+        body+='<p>'+link('/certificacion/validar/'+r['id'],r['id'])+'</p>'
+        if not r['revoked_at']: body+=form(req,'/admin/certificacion/revocar/'+r['id'],field('Motivo','reason',extra='required maxlength="500"'),'Revocar registro de prueba')
+    return page(req,'REP Signature',body)
+
+@app.post('/admin/certificacion/ficha/{cid}')
+async def signature_metadata(req:Request,cid:str):
+    u=demo_user(req,True);d=await readform(req)
+    try:
+        start=date.fromisoformat(d.get('start',''));end=date.fromisoformat(d.get('end',''))
+    except ValueError: raise HTTPException(400,'Fechas inválidas.')
+    modality=d.get('modality');syllabus=d.get('syllabus','').strip();competencies=d.get('competencies','').strip()
+    if start>end or modality not in ('Virtual','Presencial','Híbrida') or not 1<=len(syllabus)<=8000 or not 1<=len(competencies)<=4000:
+        raise HTTPException(400,'Ficha académica incompleta.')
+    with engine.begin() as c:
+        c.execute(select(courses.c.id).where(courses.c.id==cid).with_for_update()).first()
+        getcourse(c,cid)
+        if c.execute(select(CERT_REGISTRY.c.id).join(certs,certs.c.id==CERT_REGISTRY.c.request_id).where(certs.c.course_id==cid)).first():
+            raise HTTPException(409,'Ficha bloqueada por historial de emisión.')
+        vals=dict(start_day=start.isoformat(),end_day=end.isoformat(),modality=modality,syllabus=syllabus,competencies=competencies)
+        if not c.execute(update(CERT_METADATA).where(CERT_METADATA.c.course_id==cid).values(**vals)).rowcount:
+            c.execute(insert(CERT_METADATA).values(course_id=cid,**vals))
+        log(c,u['id'],'ficha_certificacion_prueba',cid)
+    return redirect('/admin/certificacion')
+
+@app.post('/admin/certificacion/emitir/{rid}')
+async def signature_issue(req:Request,rid:str):
+    u=demo_user(req,True);d=await readform(req)
+    if d.get('confirm')!='on': raise HTTPException(400,'Revisión explícita requerida.')
+    try:
+        with engine.begin() as c:
+            r=c.execute(select(certs).where(certs.c.id==rid).with_for_update()).mappings().first()
+            if not r or r['status'] not in ('pago_verificado_revision_final','revision_final_sin_cobro_adicional'):
+                raise HTTPException(409,'Solicitud no elegible.')
+            cid=r['course_id'];userid=r['user_id']
+            c.execute(select(courses.c.id).where(courses.c.id==cid).with_for_update()).first()
+            x=getcourse(c,cid);require_entitlement(c,cid,userid)
+            person=c.execute(select(users).where(users.c.id==userid)).mappings().one()
+            if not person['email'].endswith('.test'): raise HTTPException(403,'Solo identidad sintética.')
+            meta=c.execute(select(CERT_METADATA).where(CERT_METADATA.c.course_id==cid)).mappings().first()
+            e=c.execute(select(enroll).where(enroll.c.user_id==userid,enroll.c.course_id==cid)).mappings().first()
+            ls=c.execute(select(lessons.c.id).where(lessons.c.course_id==cid)).scalars().all()
+            done=set(c.execute(select(progress.c.lesson_id).where(progress.c.user_id==userid)).scalars())
+            if not meta or meta['end_day']>today() or not e or e['score']<70 or not ls or not set(ls)<=done or x['hours']<=0:
+                raise HTTPException(409,'Faltan fechas, horas o requisitos académicos.')
+            if r['status']=='revision_final_sin_cobro_adicional':
+                if not included_certificate(c,cid,userid): raise HTTPException(409,'Pago académico incompleto.')
+            elif not r['payment_ref'] or not c.execute(select(CLAIMS).where(CLAIMS.c.reference==r['payment_ref'],CLAIMS.c.object_id==rid)).first():
+                raise HTTPException(409,'Pago no conciliado.')
+            code=uid()
+            snapshot=dict(name=person['name'],title=x['title'],hours=x['hours'],score=e['score'],issued=today(),start=meta['start_day'],end=meta['end_day'],modality=meta['modality'],syllabus=meta['syllabus'],competencies=meta['competencies'])
+            c.execute(insert(CERT_REGISTRY).values(id=code,request_id=rid,snapshot=json.dumps(snapshot,ensure_ascii=False),issued_by=u['id'],created=now()))
+            log(c,u['id'],'certificado_demostracion',code)
+            notify(c,userid,'certificado',code,'Registro de certificación disponible','Consulta tu registro de demostración. No tiene validez oficial.','/certificacion/validar/'+code)
+    except IntegrityError: raise HTTPException(409,'La solicitud ya tiene un registro.')
+    return redirect('/admin/certificacion')
+
+@app.get('/mis-certificados')
+def signature_personal(req:Request):
+    u=demo_user(req)
+    with engine.connect() as c:
+        rows=c.execute(select(CERT_REGISTRY).join(certs,certs.c.id==CERT_REGISTRY.c.request_id).where(certs.c.user_id==u['id'])).mappings().all()
+    body='<h1>Mis certificados REP Signature</h1><p class="info">Registros de demostración sin validez oficial.</p>'
+    for r in rows:
+        body+='<p>'+esc(json.loads(r['snapshot'])['title'])+' · '+link('/certificacion/validar/'+r['id'],'Consultar registro')+'</p>'
+    return page(req,'Mis certificados',body)
+
+@app.get('/certificacion/validar/{code}')
+def signature_validate(req:Request,code:str):
+    u=demo_user(req)
+    with engine.connect() as c:
+        r=c.execute(select(CERT_REGISTRY,certs.c.user_id).join(certs,certs.c.id==CERT_REGISTRY.c.request_id).where(CERT_REGISTRY.c.id==code)).mappings().first()
+    if not r or (u['role']!='admin' and r['user_id']!=u['id']): raise HTTPException(404,'Registro no disponible.')
+    s=json.loads(r['snapshot'])
+    body='<h1>REP Signature · Validación</h1><p class="info">MODELO DE PRUEBA SIN VALIDEZ DOCUMENTAL · '+('REVOCADO' if r['revoked_at'] else 'REGISTRO DE DEMOSTRACIÓN')+'</p><div class="panel">'
+    for label,key in [('Titular','name'),('Formación','title'),('Inicio','start'),('Finalización','end'),('Emisión','issued'),('Horas','hours'),('Modalidad','modality'),('Calificación %','score'),('Temario','syllabus'),('Competencias','competencies')]:
+        body+=f'<p><strong>{label}:</strong> {esc(s[key])}</p>'
+    return page(req,'Validación de prueba',body+'<p>Código: '+esc(code)+'</p></div>')
+
+@app.post('/admin/certificacion/revocar/{code}')
+async def signature_revoke(req:Request,code:str):
+    u=demo_user(req,True);d=await readform(req);reason=d.get('reason','').strip()
+    if not 1<=len(reason)<=500: raise HTTPException(400,'Motivo requerido.')
+    with engine.begin() as c:
+        if not c.execute(update(CERT_REGISTRY).where(CERT_REGISTRY.c.id==code,CERT_REGISTRY.c.revoked_at.is_(None)).values(revoked_at=now(),revoked_by=u['id'],reason=reason)).rowcount:
+            raise HTTPException(409,'Registro inexistente o revocado.')
+        log(c,u['id'],'revocar_certificado_prueba',code)
+    return redirect('/admin/certificacion')
