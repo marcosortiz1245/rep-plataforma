@@ -132,7 +132,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body)
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -260,3 +260,38 @@ def export_core(req:Request):
         if engine.dialect.name=='postgresql': c=c.execution_options(isolation_level='REPEATABLE READ')
         with c.begin(): data=portable_export(c)
     return JSONResponse(data,headers={'Content-Disposition':'attachment; filename="REP-datos-prueba.json"','Cache-Control':'no-store'})
+
+@app.get('/admin/finanzas')
+def finance_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        if engine.dialect.name=='postgresql':
+            c=c.execution_options(isolation_level='REPEATABLE READ')
+        with c.begin():
+            def total(table,column,*filters):
+                return int(c.scalar(select(func.coalesce(func.sum(column),0)).select_from(table).where(*filters)))
+            academic_total=total(ACADEMIC,ACADEMIC.c.total)
+            academic_verified=total(ACADEMIC,ACADEMIC.c.verified)
+            academic_pending=total(PAYMENTS,PAYMENTS.c.amount,PAYMENTS.c.state=='pendiente')
+            service_total=total(ORDERS,ORDERS.c.amount)
+            service_verified=total(ORDERS,ORDERS.c.amount,ORDERS.c.status=='conciliado_prueba')
+            service_pending=total(ORDERS,ORDERS.c.amount,ORDERS.c.status=='comprobante_pendiente_verificar')
+            certificate_total=total(certs,certs.c.price_cents)
+            certificate_verified=total(certs,certs.c.price_cents,certs.c.status=='pago_verificado_revision_final')
+            certificate_pending=total(certs,certs.c.price_cents,certs.c.status=='pendiente_de_verificacion')
+            active=sum(active_member(c,x) for x in c.execute(select(TERMS.c.user_id).distinct()).scalars())
+            rows=c.execute(select(courses.c.title,func.count(ACADEMIC.c.id),func.coalesce(func.sum(ACADEMIC.c.total),0),func.coalesce(func.sum(ACADEMIC.c.verified),0)).select_from(courses.join(ACADEMIC,courses.c.id==ACADEMIC.c.course_id)).group_by(courses.c.id,courses.c.title).order_by(courses.c.title)).all()
+    verified=academic_verified+service_verified+certificate_verified
+    nominal=academic_total+service_total+certificate_total
+    pending=academic_pending+service_pending+certificate_pending
+    body='<h1>REP Finanzas</h1><p class="info">PILOTO: cifras acumuladas ficticias, no ingresos reales. Los pendientes forman parte del saldo, no se suman al total.</p><div class="grid">'
+    for label,value in [('Órdenes y solicitudes',money(nominal)),('Verificado en prueba',money(verified)),('Pendiente de revisión',money(pending)),('Saldo nominal no verificado',money(nominal-verified)),('Membresías vigentes de prueba',str(active))]:
+        body+=f'<article class="tile"><h2>{esc(value)}</h2>{esc(label)}</article>'
+    body+='</div><h2>Desglose por concepto</h2><div class="panel">'
+    for label,n,v,p in [('Formaciones',academic_total,academic_verified,academic_pending),('Servicios y membresías',service_total,service_verified,service_pending),('Certificados',certificate_total,certificate_verified,certificate_pending)]:
+        body+=f'<p>{esc(label)}: total {money(n)} · verificado {money(v)} · pendiente {money(p)} · saldo {money(n-v)}</p>'
+    body+='</div><h2>Órdenes académicas por formación</h2><div class="panel">'
+    for title,count,n,v in rows:
+        body+=f'<p>{esc(title)} · {count} órdenes · total {money(n)} · verificado {money(v)} · saldo {money(n-v)}</p>'
+    body+='</div><p>Los importes no constituyen facturación fiscal ni un estado contable. No se incluyen proyecciones ni devoluciones.</p>'+link('/admin/nucleo','Volver a REP Core')
+    return page(req,'REP Finanzas',body)
