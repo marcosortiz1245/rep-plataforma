@@ -1,7 +1,6 @@
 from io import BytesIO
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-import textwrap
 
 def generate_card(snapshot, layout='square'):
     if layout not in ('square','landscape'): raise ValueError('Invalid layout')
@@ -21,7 +20,11 @@ def generate_card(snapshot, layout='square'):
         lines=[]; line=''
         for word in words:
             if d.textlength(word,font=f)>maxwidth:
-                raise ValueError('Text exceeds card width')
+                for ch in word:
+                    if line and d.textlength(line+ch,font=f)>maxwidth:
+                        lines.append(line); line=''
+                    line+=ch
+                continue
             candidate=(line+' '+word).strip()
             if line and d.textlength(candidate,font=f)>maxwidth:
                 lines.append(line); line=word
@@ -36,8 +39,8 @@ def generate_card(snapshot, layout='square'):
     y=150 if layout=='square' else 110
     y=center('REP | INSTITUTO DE CAPACITACIÓN',y,23,gold,True)
     y=center('LOGRO ACADÉMICO',y+22,48 if layout=='square' else 36,white,True)
-    y=center(snapshot['name'],y+25,38 if layout=='square' else 30,white,True)
-    y=center(snapshot['title'],y+15,30 if layout=='square' else 24,muted)
+    y=center(snapshot['name'],y+25,32 if layout=='square' else 22,white,True)
+    y=center(snapshot['title'],y+15,26 if layout=='square' else 20,muted)
     y=center(str(snapshot['hours'])+' horas académicas',y+18,28,gold,True)
     if y>h-100: raise ValueError('Card content exceeds layout')
     center('MODELO DE PRUEBA · SIN VALIDEZ DOCUMENTAL',h-85,17,gold,True)
