@@ -74,6 +74,27 @@ PAYPHONE_ATTEMPTS = Table('rep_payphone_attempts', m,
     Column('transaction_id', Integer, unique=True),
     CheckConstraint('amount > 0'))
 
+NOTICES = Table('rep_notices', m,
+    Column('id', String(36), primary_key=True),
+    Column('user_id', ForeignKey('rep_users.id'), nullable=False),
+    Column('kind', String(40), nullable=False),
+    Column('event_key', String(100), nullable=False),
+    Column('subject', String(200), nullable=False),
+    Column('message', String(2000), nullable=False),
+    Column('href', String(200), nullable=False),
+    Column('created', Integer, nullable=False),
+    Column('read_at', Integer),
+    UniqueConstraint('user_id','kind','event_key'))
+
+def notify(c,userid,kind,key,subject,message,href):
+    # A savepoint preserves the surrounding business transaction on duplicate events.
+    try:
+        with c.begin_nested():
+            c.execute(insert(NOTICES).values(id=uid(),user_id=userid,kind=kind,event_key=key,subject=subject,message=message,href=href,created=now()))
+    except IntegrityError:
+        if not c.execute(select(NOTICES.c.id).where(NOTICES.c.user_id==userid,NOTICES.c.kind==kind,NOTICES.c.event_key==key)).first():
+            raise
+
 def event_rate(c,cid):
     return c.execute(select(EVENT_RATES).where(EVENT_RATES.c.course_id==cid)).mappings().first()
 
@@ -168,7 +189,7 @@ def core_admin(req:Request):
         options=''.join(f'<option value="{mode}" {"selected" if mode==p["mode"] else ""}>{label}</option>' for mode,label in [('open','Abierto'),('member','Incluido para miembros'),('paid','Formación especial')])
         body+=form(req,'/admin/nucleo/politica/'+x['id'],f'<h3>{esc(x["title"])}</h3><label>Modalidad</label><select name="mode">{options}</select>'+field('Precio total de acceso USD (0 si no se vende)','total','number',f'{p["total"]/100:.2f}','required min="0" step="0.01"')+field('Matrícula incluida en el total USD','deposit','number',f'{p["deposit"]/100:.2f}','required min="0" step="0.01"')+f'<label><input type="checkbox" name="early" {"checked" if p["early_access"] else ""}> Autorizar acceso con matrícula verificada</label><label><input type="checkbox" name="cert" {"checked" if p["cert_included"] else ""}> Certificación incluida en el precio total (solo formación especial)</label>','Guardar política de prueba')
     body+='<h2>Portabilidad</h2><p>Exportación JSON de datos operativos sintéticos, sin contraseñas, sesiones ni intentos de acceso. No es una copia restaurable integral.</p>'+link('/admin/nucleo/exportar','Exportar datos de prueba')
-    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone'))
+    return page(req,'REP Core',body+link('/admin/finanzas','REP Finanzas')+link('/admin/inscripciones','Inscripciones y tarifas')+link('/admin/payphone','Simulador PayPhone')+link('/admin/notificaciones','Notificaciones'))
 
 @app.post('/admin/nucleo/membresia/{oid}')
 async def activate_member(req:Request,oid:str):
@@ -184,6 +205,7 @@ async def activate_member(req:Request,oid:str):
             c.execute(select(users.c.id).where(users.c.id==o['user_id']).with_for_update()).first()
             if active_member(c,o['user_id']): raise HTTPException(409,'Ya existe una membresía vigente.')
             tid=uid(); start=today(); c.execute(insert(TERMS).values(id=tid,user_id=o['user_id'],order_id=oid,start_day=start,end_day=anniversary(start),approved_by=u['id'],created=now()));log(c,u['id'],'autorizar_membresia_prueba',tid)
+            notify(c,o['user_id'],'membresia',tid,'Membresía REP activada','Tu vigencia de prueba finaliza el '+anniversary(start)+'.','/mi-membresia')
     except IntegrityError: raise HTTPException(409,'Orden ya utilizada para una vigencia.')
     return redirect('/admin/nucleo')
 
@@ -248,6 +270,7 @@ async def report_payment(req:Request,cid:str):
             # The same global reference claim is used by operations and certificates.
             if c.execute(select(CLAIMS).where(CLAIMS.c.reference==ref)).first(): raise HTTPException(409,'Referencia ya utilizada.')
             pid=uid();c.execute(insert(PAYMENTS).values(id=pid,order_id=a['id'],reference=ref,amount=amount,state='pendiente',created=now()));log(c,u['id'],'comprobante_academico_prueba',pid)
+            notify(c,u['id'],'comprobante',pid,'Comprobante recibido','Tu comprobante de prueba está pendiente de revisión. No confirma un pago.','/curso/'+cid+'/pagos')
     except IntegrityError: raise HTTPException(409,'Comprobante duplicado.')
     return redirect('/curso/'+cid+'/pagos')
 
@@ -268,12 +291,14 @@ async def reconcile_payment(req:Request,pid:str):
             log(c,u['id'],'conciliar_abono_prueba',pid)
             order=c.execute(select(ACADEMIC).where(ACADEMIC.c.id==p['order_id'])).mappings().one()
             cid=order['course_id'];userid=order['user_id']
+            notify(c,userid,'pago',pid,'Pago de prueba verificado','Importe: '+money(amount)+' · Saldo: '+money(order['total']-order['verified']),'/curso/'+cid+'/pagos')
             signup=event_signup(c,cid,userid)
             if signup and signup['mode']=='academic' and entitlement(c,cid,userid):
                 getcourse(c,cid)
                 if not c.execute(select(enroll).where(enroll.c.course_id==cid,enroll.c.user_id==userid)).first():
                     c.execute(insert(enroll).values(course_id=cid,user_id=userid,created=now(),score=-1))
                     log(c,u['id'],'matricula_automatica_prueba',cid)
+                    notify(c,userid,'acceso',cid,'Acceso académico habilitado','Tu formación de prueba está disponible en el campus.','/curso/'+cid)
 
     except IntegrityError: raise HTTPException(409,'Referencia ya utilizada en REP.')
     return redirect('/admin/nucleo')
@@ -288,7 +313,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
@@ -453,6 +478,7 @@ async def event_register(req:Request,cid:str):
                 c.execute(insert(ACADEMIC).values(id=oid,user_id=u['id'],course_id=cid,total=price,verified=0,created=now()))
                 log(c,u['id'],'orden_academica_evento_prueba',oid)
             log(c,u['id'],'inscripcion_evento_prueba',cid)
+            notify(c,u['id'],'inscripcion',cid+':'+mode,'Inscripción REP registrada','Modalidad: '+mode+' · Importe contratado: '+money(price)+'. Registro de prueba.','/inscripcion/'+cid)
     except IntegrityError: raise HTTPException(409,'Inscripción duplicada.')
     return redirect('/inscripcion/'+cid)
 
@@ -525,6 +551,38 @@ async def simulate_payphone(req:Request,aid:str):
                     if not c.execute(select(enroll).where(enroll.c.course_id==cid,enroll.c.user_id==userid)).first():
                         c.execute(insert(enroll).values(course_id=cid,user_id=userid,created=now(),score=-1))
                         log(c,u['id'],'matricula_automatica_prueba',cid)
+                        notify(c,userid,'acceso',cid,'Acceso académico habilitado','Tu formación de prueba está disponible en el campus.','/curso/'+cid)
                 log(c,u['id'],'payphone_aprobado_prueba',aid)
+                notify(c,a['user_id'],'pago',pid,'Pago simulado verificado','Saldo de prueba liquidado: '+money(attempt['amount']),'/curso/'+cid+'/pagos')
     except IntegrityError: raise HTTPException(409,'Identificador duplicado; no se aplica el pago.')
     return redirect('/admin/payphone')
+
+@app.get('/mis-notificaciones')
+def notices_page(req:Request):
+    u=demo_user(req)
+    with engine.connect() as c:
+        rows=c.execute(select(NOTICES).where(NOTICES.c.user_id==u['id']).order_by(NOTICES.c.created.desc(),NOTICES.c.id).limit(100)).mappings().all()
+    body='<h1>Mis notificaciones</h1><p class="info">Bandeja interna de prueba. No se han enviado correos.</p>'
+    for r in rows:
+        body+=f'<article class="panel"><h3>{esc(r["subject"])}</h3><p>{esc(r["message"])}</p>'+link(r['href'],'Consultar')
+        if not r['read_at']: body+=form(req,'/mis-notificaciones/'+r['id']+'/leer','','Marcar como leída')
+        body+='</article>'
+    return page(req,'Notificaciones',body if rows else body+'<p>Sin notificaciones.</p>')
+
+@app.post('/mis-notificaciones/{nid}/leer')
+async def read_notice(req:Request,nid:str):
+    u=demo_user(req);await readform(req)
+    with engine.begin() as c:
+        r=c.execute(update(NOTICES).where(NOTICES.c.id==nid,NOTICES.c.user_id==u['id'],NOTICES.c.read_at.is_(None)).values(read_at=now()))
+        if not r.rowcount: raise HTTPException(404,'Notificación no disponible.')
+    return redirect('/mis-notificaciones')
+
+@app.get('/admin/notificaciones')
+def notices_admin(req:Request):
+    demo_user(req,True)
+    with engine.connect() as c:
+        rows=c.execute(select(NOTICES,users.c.email).join(users,users.c.id==NOTICES.c.user_id).order_by(NOTICES.c.created.desc(),NOTICES.c.id).limit(200)).mappings().all()
+    body='<h1>Centro de notificaciones REP</h1><p class="info">Historial interno de prueba. El transporte de correo está desactivado.</p>'
+    for r in rows:
+        body+=f'<article class="panel"><h3>{esc(r["subject"])}</h3><p>{esc(r["email"])} · {"Leída" if r["read_at"] else "No leída"} · Sin envío externo</p><p>{esc(r["message"])}</p></article>'
+    return page(req,'Administración de notificaciones',body)
