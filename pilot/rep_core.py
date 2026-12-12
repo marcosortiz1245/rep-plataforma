@@ -122,6 +122,35 @@ COACH_PLANS = Table('rep_coach_plans', m,
     CheckConstraint('daily_hours > 0 AND daily_hours <= 8'),
     CheckConstraint('start_day <= target_day'))
 
+COACH_RUNS = Table('rep_coach_runs', m,
+    Column('day', String(10), primary_key=True),
+    Column('created', Integer, nullable=False),
+    Column('plans', Integer, nullable=False))
+
+def coach_daily():
+    # One atomic successful scan per Ecuador calendar day.
+    day=today()
+    with engine.begin() as c:
+        try:
+            with c.begin_nested():
+                c.execute(insert(COACH_RUNS).values(day=day,created=now(),plans=0))
+        except IntegrityError:
+            if c.execute(select(COACH_RUNS.c.day).where(COACH_RUNS.c.day==day)).first(): return False
+            raise
+        rows=c.execute(select(COACH_PLANS).join(courses,courses.c.id==COACH_PLANS.c.course_id).where(courses.c.published==1)).mappings().all()
+        for p in rows: coach_review(c,p['user_id'],p['course_id'])
+        c.execute(update(COACH_RUNS).where(COACH_RUNS.c.day==day).values(plans=len(rows)))
+    return True
+
+async def coach_loop():
+    import asyncio, logging
+    while True:
+        try:
+            await asyncio.to_thread(coach_daily)
+        except Exception:
+            logging.getLogger('rep.coach').exception('Daily coach scan failed; will retry.')
+        await asyncio.sleep(900)
+
 def coach_start(c,userid,cid):
     from datetime import timedelta
     if not entitlement(c,cid,userid): return
@@ -199,7 +228,9 @@ def coach_admin(req:Request):
     demo_user(req,True)
     with engine.connect() as c:
         n=c.scalar(select(func.count()).select_from(COACH_PLANS))
-    return page(req,'REP Academic Coach',f'<h1>REP Academic Coach</h1><p>Planes registrados: {n}</p><p class="info">Recordatorios internos. Revisión manual de prueba; sin correos externos.</p>'+form(req,'/admin/coach/revisar','','Revisar planes ahora'))
+        runs=c.execute(select(COACH_RUNS).order_by(COACH_RUNS.c.day.desc()).limit(7)).mappings().all()
+    history=''.join(f'<p>{esc(r["day"])} · {r["plans"]} planes revisados</p>' for r in runs) or '<p>Sin ejecución automática registrada.</p>'
+    return page(req,'REP Academic Coach',f'<h1>REP Academic Coach</h1><p>Planes registrados: {n}</p><p class="info">Recordatorios internos. Revisión automática diaria mientras el servidor esté activo; sin correos externos.</p>'+history+form(req,'/admin/coach/revisar','','Revisar planes ahora'))
 
 def event_rate(c,cid):
     return c.execute(select(EVENT_RATES).where(EVENT_RATES.c.course_id==cid)).mappings().first()
@@ -419,7 +450,7 @@ async def reject_payment(req:Request,pid:str):
         log(c,u['id'],'rechazar_abono_prueba',pid)
     return redirect('/admin/nucleo')
 
-EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,audit)
+EXPORT_TABLES=(users,courses,lessons,questions,enroll,progress,certs,ORDERS,CLAIMS,SLOTS,TASKS,TERMS,POLICIES,ACADEMIC,PAYMENTS,EVENT_RATES,EVENT_SIGNUPS,PAYPHONE_ATTEMPTS,NOTICES,CERT_METADATA,CERT_REGISTRY,COACH_PLANS,COACH_RUNS,audit)
 def portable_export(c):
     data={}
     for table in EXPORT_TABLES:
