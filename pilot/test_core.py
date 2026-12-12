@@ -298,4 +298,13 @@ with TestClient(app) as admin, TestClient(app) as student, TestClient(app) as pr
     check(only(MAIL_QUEUE,notice_id=nid2)['state']=='cancelled_test','cancel persisted')
     check('https://evil.test' not in mail_preview(dict(href='//evil.test',subject='<script>',name='QA',message='Prueba')),'mail external href rejected')
     check('<script>' not in mail_preview(dict(href='/mi-espacio',subject='<script>',name='QA',message='Prueba')),'mail escaped content')
+    from rep_core import MAIL_BATCHES, MAIL_DELIVERIES
+    check(student.get('/admin/mail/transporte').status_code==403,'transport private')
+    check(admin.get('/admin/mail/transporte').status_code==200,'transport admin')
+    check(post(admin,'/admin/mail/transporte/simular').status_code==400,'batch confirmation')
+    check(post(admin,'/admin/mail/transporte/simular',confirm='on').status_code==303,'simulate batch')
+    check(only(MAIL_BATCHES,day=today())['count']==1,'reviewed messages only')
+    check(only(MAIL_DELIVERIES,notice_id=nid)['state']=='simulated_not_sent','no delivery claim')
+    check(not any(x['notice_id']==nid2 for x in records(MAIL_DELIVERIES)),'cancelled excluded')
+    check(post(admin,'/admin/mail/transporte/simular',confirm='on').status_code==409,'one daily batch')
 engine.dispose();root.cleanup();print(f'OK: {count} comprobaciones de REP Core.')
