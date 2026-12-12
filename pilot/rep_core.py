@@ -890,7 +890,7 @@ def signature_personal(req:Request):
         rows=c.execute(select(CERT_REGISTRY).join(certs,certs.c.id==CERT_REGISTRY.c.request_id).where(certs.c.user_id==u['id'])).mappings().all()
     body='<h1>Mis certificados REP Signature</h1><p class="info">Registros de demostración sin validez oficial.</p>'
     for r in rows:
-        body+='<p>'+esc(json.loads(r['snapshot'])['title'])+' · '+link('/certificacion/validar/'+r['id'],'Consultar registro')+'</p>'
+        body+='<p>'+esc(json.loads(r['snapshot'])['title'])+' · '+link('/certificacion/validar/'+r['id'],'Consultar registro')+(' · '+link('/certificacion/descargar/'+r['id'],'Descargar PDF de prueba') if not r['revoked_at'] else ' · REVOCADO')+'</p>'
     return page(req,'Mis certificados',body)
 
 @app.get('/certificacion/validar/{code}')
@@ -903,7 +903,20 @@ def signature_validate(req:Request,code:str):
     body='<h1>REP Signature · Validación</h1><p class="info">MODELO DE PRUEBA SIN VALIDEZ DOCUMENTAL · '+('REVOCADO' if r['revoked_at'] else 'REGISTRO DE DEMOSTRACIÓN')+'</p><div class="panel">'
     for label,key in [('Titular','name'),('Formación','title'),('Inicio','start'),('Finalización','end'),('Emisión','issued'),('Horas','hours'),('Modalidad','modality'),('Calificación %','score'),('Temario','syllabus'),('Competencias','competencies')]:
         body+=f'<p><strong>{label}:</strong> {esc(s[key])}</p>'
-    return page(req,'Validación de prueba',body+'<p>Código: '+esc(code)+'</p></div>')
+    return page(req,'Validación de prueba',body+'<p>Código: '+esc(code)+'</p></div>'+ (link('/certificacion/descargar/'+code,'Descargar PDF de prueba','btn') if not r['revoked_at'] else ''))
+
+@app.get('/certificacion/descargar/{code}')
+def signature_download(req:Request,code:str):
+    from fastapi.responses import Response
+    from signature_pdf import generate
+    u=demo_user(req)
+    with engine.begin() as c:
+        r=c.execute(select(CERT_REGISTRY,certs.c.user_id).join(certs,certs.c.id==CERT_REGISTRY.c.request_id).where(CERT_REGISTRY.c.id==code).with_for_update()).mappings().first()
+        if not r or (u['role']!='admin' and r['user_id']!=u['id']): raise HTTPException(404,'Registro no disponible.')
+        if r['revoked_at']: raise HTTPException(409,'Certificado revocado. Descarga bloqueada.')
+        data=generate(json.loads(r['snapshot']),r['id'])
+        log(c,u['id'],'descarga_certificado_prueba',code)
+    return Response(data,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename="REP-Signature-'+code+'.pdf"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
 @app.post('/admin/certificacion/revocar/{code}')
 async def signature_revoke(req:Request,code:str):
