@@ -891,6 +891,8 @@ def signature_personal(req:Request):
     body='<h1>Mis certificados REP Signature</h1><p class="info">Registros de demostración sin validez oficial.</p>'
     for r in rows:
         body+='<p>'+esc(json.loads(r['snapshot'])['title'])+' · '+link('/certificacion/validar/'+r['id'],'Consultar registro')+(' · '+link('/certificacion/descargar/'+r['id'],'Descargar PDF de prueba') if not r['revoked_at'] else ' · REVOCADO')+'</p>'
+        if not r['revoked_at']:
+            body+=form(req,'/certificacion/social/'+r['id'],'<label>Formato de logro académico</label><select name="layout"><option value="square">Instagram / WhatsApp (cuadrado)</option><option value="landscape">LinkedIn / Facebook (horizontal)</option></select><label><input type="checkbox" name="confirm" required> Deseo descargar una imagen de prueba con mi nombre y formación. Compartirla es voluntario.</label>','Descargar logro académico')
     return page(req,'Mis certificados',body)
 
 @app.get('/certificacion/validar/{code}')
@@ -904,6 +906,25 @@ def signature_validate(req:Request,code:str):
     for label,key in [('Titular','name'),('Formación','title'),('Inicio','start'),('Finalización','end'),('Emisión','issued'),('Horas','hours'),('Modalidad','modality'),('Calificación %','score'),('Temario','syllabus'),('Competencias','competencies')]:
         body+=f'<p><strong>{label}:</strong> {esc(s[key])}</p>'
     return page(req,'Validación de prueba',body+'<p>Código: '+esc(code)+'</p></div>'+ (link('/certificacion/descargar/'+code,'Descargar PDF de prueba','btn') if not r['revoked_at'] else ''))
+
+@app.post('/certificacion/social/{code}')
+async def signature_social(req:Request,code:str):
+    from fastapi.responses import Response
+    from social_card import generate_card
+    u=demo_user(req); d=await readform(req)
+    layout=d.get('layout')
+    if layout not in ('square','landscape') or d.get('confirm')!='on':
+        raise HTTPException(400,'Selecciona formato y confirma la descarga voluntaria.')
+    with engine.begin() as c:
+        r=c.execute(select(CERT_REGISTRY,certs.c.user_id).join(certs,certs.c.id==CERT_REGISTRY.c.request_id).where(CERT_REGISTRY.c.id==code).with_for_update()).mappings().first()
+        if not r or r['user_id']!=u['id']: raise HTTPException(404,'Registro no disponible.')
+        if r['revoked_at']: raise HTTPException(409,'Certificado revocado.')
+        s=json.loads(r['snapshot'])
+        try:
+            data=generate_card({k:s[k] for k in ('name','title','hours')},layout)
+        except ValueError: raise HTTPException(422,'El contenido excede el formato gráfico. Contacta a soporte.')
+        log(c,u['id'],'descarga_social_prueba',code)
+    return Response(data,media_type='image/png',headers={'Content-Disposition':'attachment; filename="REP-Logro-'+layout+'.png"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
 @app.get('/certificacion/descargar/{code}')
 def signature_download(req:Request,code:str):
