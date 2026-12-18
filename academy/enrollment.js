@@ -97,11 +97,11 @@ submit(byId('register'),async form=>{
   const result=await api('registrations',{method:'POST',body:JSON.stringify(body)});
   byId('register').reset();
   byId('register').hidden=true;
-  message(result.preview?'Solicitud de prueba procesada. Conserva el enlace privado para las comprobaciones.':'Si es la primera solicitud para esta capacitación, recibirás un correo con el enlace de seguimiento. Si ya te inscribiste, utiliza el enlace anterior.');
+  message(result.tracking?'Consulta la solicitud y su estado desde el seguimiento privado.':'Si es la primera solicitud para esta capacitación, recibirás un correo con el enlace de seguimiento. Si ya te inscribiste, utiliza el enlace anterior.');
   if (result.tracking) {
     const link=document.createElement('a');
     link.href=result.tracking;
-    link.textContent='Abrir seguimiento de prueba';
+    link.textContent='Abrir seguimiento';
     byId('message').append(document.createElement('br'),link);
   }
 });
@@ -117,14 +117,48 @@ function messageLink(text, url, label) {
 submit(byId('profile-create'),async form=>{
   const body={...Object.fromEntries(form),privacy:form.has('privacy')};
   const result=await api('profile',{method:'POST',body:JSON.stringify(body)});
+  byId('profile-create').reset();
   if (!result.activation) {
-    message('Usa el enlace privado que guardaste para volver a entrar a tu perfil.');
+    message('Si tu perfil puede activarse, recibirás un enlace por correo. Los perfiles ya activos pueden iniciar sesión.');
     return;
   }
   const next=program?('?programa='+encodeURIComponent(program)):'';
-  messageLink('Perfil creado. En QA puedes activarlo con este enlace de prueba.',
+  messageLink('Activa el perfil ficticio con este enlace de QA.',
               '/academy/perfil'+next+'#'+result.activation,'Activar mi perfil');
   byId('profile-create').hidden=true;
+});
+
+submit(byId('profile-login'),async form=>{
+  await api('profile/login',{method:'POST',body:JSON.stringify(Object.fromEntries(form))});
+  byId('profile-login').reset();
+  message('Sesión iniciada.');
+  await showProfile();
+});
+
+submit(byId('profile-reset'),async form=>{
+  const result=await api('profile/reset',{method:'POST',body:JSON.stringify(Object.fromEntries(form))});
+  byId('profile-reset').reset();
+  if(result.reset){
+    messageLink('Usa este enlace de recuperación en QA.',
+                '/academy/perfil?recuperar=1#'+result.reset,'Restablecer contraseña');
+  } else {
+    message('Si el correo tiene un perfil activo, recibirás un enlace de recuperación.');
+  }
+});
+
+submit(byId('profile-reset-complete'),async form=>{
+  const body={token:location.hash.slice(1),password:form.get('password')};
+  await api('profile/reset/complete',{method:'POST',body:JSON.stringify(body)});
+  history.replaceState(null,'','/academy/perfil');
+  byId('profile-reset-complete').reset();
+  message('Contraseña cambiada. Inicia sesión de nuevo.');
+  await showProfile();
+});
+
+submit(byId('profile-update'),async form=>{
+  await api('profile',{method:'PATCH',body:JSON.stringify(Object.fromEntries(form))});
+  message('Nombre del perfil actualizado.');
+  await showProfile();
 });
 
 byId('profile-logout').addEventListener('click',async ()=>{
@@ -137,18 +171,20 @@ byId('profile-logout').addEventListener('click',async ()=>{
 async function showProfile(){
   byId('title').textContent='Mi perfil REP';
   const profileToken=location.hash.slice(1);
-  let recovery;
-  if (profileToken) {
-    const result=await api('profile/activation',{method:'POST',body:JSON.stringify({token:profileToken})});
-    recovery=result.recovery;
+  const resetting=Boolean(profileToken)&&new URLSearchParams(location.search).get('recuperar')==='1';
+  if (profileToken&&!resetting) {
+    await api('profile/activation',{method:'POST',body:JSON.stringify({token:profileToken})});
     history.replaceState(null,'',location.pathname+location.search);
+    message('Correo verificado y perfil activo.');
   }
   const data=await api('profile');
   byId('profile-area').hidden=false;
-  byId('profile-create').hidden=Boolean(data.profile);
-  byId('profile-summary').hidden=!data.profile;
-  if(!data.profile)return;
+  byId('profile-reset-complete').hidden=!resetting;
+  for(const id of ['profile-create','profile-login','profile-reset']) byId(id).hidden=Boolean(data.profile)||resetting;
+  byId('profile-summary').hidden=!data.profile||resetting;
+  if(!data.profile||resetting)return;
   byId('profile-name').textContent=data.profile.name+' · '+data.profile.email;
+  byId('profile-update').elements.name.value=data.profile.name;
   const list=byId('profile-registrations');
   if (!data.registrations.length){
     const li=document.createElement('li');
@@ -164,20 +200,20 @@ async function showProfile(){
       return li;
     }));
   }
-  if(program){
+  if(program&&!byId('profile-next')){
     const link=document.createElement('a');
+    link.id='profile-next';
     link.className='button';
     link.href='/academy/inscripcion?programa='+encodeURIComponent(program);
     link.textContent='Continuar a la solicitud de cupo';
     byId('profile-name').after(link);
   }
-  if(recovery) messageLink('Guarda este enlace privado para volver a tu perfil en QA. No lo compartas.',
-                           '/academy/perfil#'+recovery,'Mi enlace privado de acceso');
 }
 
 if(profilePage) window.addEventListener('hashchange',()=>{
   if(location.hash) showProfile().catch(error=>message(error.message,true));
 });
+
 submit(byId('receipt'),async form=>{
   await api('receipt',{method:'POST',body:form});
   byId('receipt').reset();
@@ -209,17 +245,22 @@ async function initialize(){
         'General '+usd(data.general)+(data.member!==null?' · Miembros '+usd(data.member):'');
     }
     if(data.profile_required){
+      if(apiBase){
+        location.replace(apiBase+'/academy/inscripcion?programa='+encodeURIComponent(program));
+        return;
+      }
+      if(data.preview)message('Entorno de prueba. Usa datos ficticios y un correo terminado en .test.');
       byId('condition-request').textContent='Solicita un cupo con tu perfil REP.';
-      const data=await api('profile');
+      const session=await api('profile');
       const link=byId('profile-link');
       link.hidden=false;
-      if(!data.profile){
+      if(!session.profile){
         link.href='/academy/perfil?programa='+encodeURIComponent(program);
         return;
       }
       link.textContent='Ver mi perfil';
       for(const key of ['name','email']){
-        byId('register').elements[key].value=data.profile[key];
+        byId('register').elements[key].value=session.profile[key];
         byId('register').elements[key].readOnly=true;
       }
     }

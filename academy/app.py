@@ -15,28 +15,34 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from PIL import Image, ImageOps
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from . import mail, storage
+from . import mail, passwords, storage
 
 HERE = Path(__file__).parent
 ROOT = HERE.parent
 MODE = os.getenv("REP_ACADEMY_MODE", "preview")
 PREVIEW = MODE != "production"
 QA_PILOT = os.getenv("REP_ACADEMY_QA_PILOT") == "1"
+ENABLE_PROFILES = os.getenv("REP_ACADEMY_PROFILES") == "1"
 PILOT_PROGRAMS = frozenset({"ehep", "esquemas-2026"})
 MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 DATABASE_URL = os.getenv("REP_ACADEMY_DATABASE_URL", "")
-SCHEMA = "rep_academy_smoke" if MODE == "smoke" else "rep_academy"
+SCHEMA = "rep_academy" if MODE == "production" else "rep_academy_smoke"
 PUBLIC_ORIGIN = os.getenv("REP_ACADEMY_PUBLIC_ORIGIN", "").rstrip("/")
 ORIGIN = (os.getenv("REP_ACADEMY_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL", "")).rstrip("/")
 DB = Path(os.getenv("REP_ACADEMY_DB", str(HERE / "preview.sqlite")))
 ADMIN = os.getenv("REP_ACADEMY_ADMIN", "")
 ADMIN_SECRET = os.getenv("REP_ACADEMY_ADMIN_SECRET", "")
+OPERATOR_CONFIG = os.getenv("REP_ACADEMY_OPERATORS", "")
+OPERATORS = {}
+CAPABILITIES = frozenset({"catalog", "academic", "finance", "mail"})
 MAIL_URL = os.getenv("REP_ACADEMY_MAIL_URL", "")
 MAIL_SECRET = os.getenv("REP_ACADEMY_MAIL_SECRET", "")
 MAX_IMAGE = 3 * 1024 * 1024
@@ -62,6 +68,21 @@ async def lifespan(_app):
         raise RuntimeError("El piloto de Academy requiere el modo de prueba")
     if PREVIEW and ADMIN and not ADMIN.lower().endswith(".test"):
         raise RuntimeError("El administrador de prueba debe usar un correo .test")
+    OPERATORS.clear()
+    if OPERATOR_CONFIG:
+        try:
+            configuration = json.loads(OPERATOR_CONFIG)
+            seen = {ADMIN_SECRET}
+            for email, entry in configuration.items():
+                roles, password = entry["roles"], entry["secret"]
+                if (not EMAIL.fullmatch(email) or email == ADMIN or PREVIEW and not email.endswith(".test")
+                        or not isinstance(roles, list) or not roles or not set(roles) <= CAPABILITIES
+                        or not isinstance(password, str) or len(password) < 32 or password in seen):
+                    raise ValueError
+                OPERATORS[email] = (password, frozenset(roles))
+                seen.add(password)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise RuntimeError("Revisa la configuración de operadores de Academy") from None
     if MODE in {"smoke", "production"}:
         if not (checked_url(ORIGIN) and checked_url(PUBLIC_ORIGIN) and DATABASE_URL and len(ADMIN_SECRET) >= 32 and ADMIN):
             raise RuntimeError("Academy requiere PostgreSQL, orígenes HTTPS y administrador")
@@ -76,6 +97,13 @@ async def lifespan(_app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError):
+    if request.url.path.startswith("/api/academy/profile"):
+        return JSONResponse({"detail": "Revisa los datos del perfil."}, status_code=422)
+    return await request_validation_exception_handler(request, error)
 
 
 @app.middleware("http")
@@ -113,8 +141,20 @@ def admin(request: Request, credentials: HTTPBasicCredentials | None = Depends(a
         if username and password:
             return ADMIN
     if credentials:
+        operator = OPERATORS.get(credentials.username)
+        if operator and secrets.compare_digest(credentials.password.encode(), operator[0].encode()):
+            return credentials.username
         limit(request, "admin_login", 12)
     raise HTTPException(401, "Acceso administrativo requerido", headers={"WWW-Authenticate": 'Basic realm="REP Academy"'})
+
+
+def allowed_roles(actor):
+    return CAPABILITIES if actor == ADMIN else OPERATORS[actor][1]
+
+
+def require_role(actor, *roles):
+    if not allowed_roles(actor).intersection(roles):
+        fail(403, "El operador no tiene permiso para esta acción.")
 
 
 def limit(request, action, maximum):
@@ -161,11 +201,14 @@ def image_data(raw):
         fail(422, "Usa una imagen JPEG, PNG o WebP válida.")
 
 
-def product(db, key):
+def product_details(key, changes):
     group, original = BASE.get(key, ("events", {}))
-    row = db.execute("SELECT public FROM products WHERE id=?", (key,)).fetchone()
-    changes = json.loads(row["public"]) if row else {}
     return {"group": group, "active": True, "accepting": True, **original, **changes} if original or changes else None
+
+
+def product(db, key):
+    row = db.execute("SELECT public FROM products WHERE id=?", (key,)).fetchone()
+    return product_details(key, json.loads(row["public"]) if row else {})
 
 
 def enrollment_open(item):
@@ -176,7 +219,8 @@ def enrollment_open(item):
 
 
 def can_register(key, item):
-    return (not QA_PILOT or key in PILOT_PROGRAMS) and enrollment_open(item)
+    return ((not QA_PILOT or key in PILOT_PROGRAMS) and enrollment_open(item)
+            and (PREVIEW or item.get("commercialApproved") is True))
 
 
 def cents(value):
@@ -204,10 +248,28 @@ class Profile(Input):
     name: str = Field(min_length=3, max_length=100)
     email: str = Field(max_length=254)
     privacy: bool
+    password: SecretStr = Field(min_length=12, max_length=128)
 
 
 class ProfileActivation(Input):
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class ProfileLogin(Input):
+    email: str = Field(max_length=254)
+    password: SecretStr = Field(min_length=12, max_length=128)
+
+
+class ProfileResetRequest(Input):
+    email: str = Field(max_length=254)
+
+
+class ProfileReset(ProfileActivation):
+    password: SecretStr = Field(min_length=12, max_length=128)
+
+
+class ProfileUpdate(Input):
+    name: str = Field(min_length=3, max_length=100)
 
 
 class Product(Input):
@@ -235,6 +297,7 @@ class Product(Input):
     active: bool = True
     accepting: bool = True
     recordingsAvailable: bool = False
+    commercialApproved: bool = False
 
 
 class Review(Input):
@@ -263,25 +326,31 @@ def queue(db, record, kind, body):
     return job
 
 
-def deliver(job):
+def deliver(job, *, profile_mail=False):
     if PREVIEW:
         return
+    table = "profile_mail" if profile_mail else "mail"
     with database(True) as db:
-        row = db.execute(
-            "SELECT m.*, r.email FROM mail m JOIN registrations r ON r.id=m.registration WHERE m.id=? AND m.state='queued'",
-            (job,),
-        ).fetchone()
+        if profile_mail:
+            db.execute("UPDATE profile_mail SET state='expired',body='' WHERE id=? AND state='queued' AND expires<=?",
+                       (job, int(time.time())))
+            query = "SELECT kind,email,body FROM profile_mail WHERE id=? AND state='queued'"
+        else:
+            query = ("SELECT m.kind,r.email,m.body FROM mail m JOIN registrations r ON r.id=m.registration "
+                     "WHERE m.id=? AND m.state='queued'")
+        row = db.execute(query, (job,)).fetchone()
         if not row:
             return
-        db.execute("UPDATE mail SET state='sending' WHERE id=?", (job,))
+        db.execute(f"UPDATE {table} SET state='sending' WHERE id=?", (job,))
     state = mail.dispatch(MAIL_URL, MAIL_SECRET, job=job, kind=row["kind"], email=row["email"], body=row["body"])
     with database(True) as db:
-        db.execute("UPDATE mail SET state=?, body=CASE WHEN ?='accepted' THEN '' ELSE body END WHERE id=?", (state, state, job))
+        db.execute(f"UPDATE {table} SET state=?, body=CASE WHEN ?='accepted' THEN '' ELSE body END WHERE id=?",
+                   (state, state, job))
 
 
 def authorized_registration(db, request):
     header = request.headers.get("authorization", "")
-    if not header and QA_PILOT:
+    if not header and profiles_enabled():
         profile = current_profile(db, request)
         record = request.headers.get("x-rep-registration", "")
         if profile and re.fullmatch(r"[a-f0-9]{20}", record):
@@ -300,10 +369,14 @@ def authorized_registration(db, request):
 
 def current_profile(db, request):
     token = request.cookies.get("rep_academy_profile", "")
-    if QA_PILOT and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+    if profiles_enabled() and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         return db.execute("SELECT name,email FROM profiles WHERE session_hash=? AND session_expires>?",
                           (sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
     return None
+
+
+def profiles_enabled():
+    return QA_PILOT or ENABLE_PROFILES
 
 
 def paid(db, record):
@@ -394,8 +467,11 @@ def catalog():
         rows = db.execute("SELECT id,public,image IS NOT NULL AS cover FROM products ORDER BY id")
         changes = [{"id": row["id"], **json.loads(row["public"]), **({"cover": f"/api/academy/cover/{row['id']}"} if row["cover"] else {})} for row in rows]
     public = [item if item.get("active") else {"id": item["id"], "active": False} for item in changes]
-    return {"preview": PREVIEW, "changes": public,
-            "pilot_programs": sorted(PILOT_PROGRAMS) if QA_PILOT else None}
+    by_id = {item["id"]: item for item in changes}
+    enrollable = sorted(key for key in set(BASE) | set(by_id)
+                        if can_register(key, product_details(key, by_id.get(key, {}))))
+    return {"preview": PREVIEW, "changes": public, "profiles_enabled": profiles_enabled(),
+            "pilot_programs": sorted(PILOT_PROGRAMS) if QA_PILOT else None, "enrollment_programs": enrollable}
 
 
 @app.get("/api/academy/cover/{key}")
@@ -413,7 +489,7 @@ def offer(key: str):
         item = product(db, key)
         if not can_register(key, item):
             fail(404, "Este formulario no está habilitado.")
-        return {"title": item["title"], "modalities": modalities(item), "preview": PREVIEW, "profile_required": QA_PILOT,
+        return {"title": item["title"], "modalities": modalities(item), "preview": PREVIEW, "profile_required": profiles_enabled(),
                 "general": item.get("generalPrice"), "member": item.get("preferredPrice"),
                 "terms": item.get("value", "")}
 
@@ -426,79 +502,187 @@ def modalities(item):
     return ["Acceso asincrónico"] if item["group"] == "courses" else ["Participación individual"]
 
 
+def require_profiles():
+    if not profiles_enabled():
+        fail(404, "Perfil no disponible.")
+
+
+def profile_token_hash(token):
+    return sha256(token.encode()).hexdigest()
+
+
+def attach_profile_session(request, response, token, duration):
+    response.set_cookie("rep_academy_profile", token, max_age=duration, httponly=True,
+                        secure=not PREVIEW or request.url.scheme == "https" or ORIGIN.startswith("https://"),
+                        samesite="strict")
+
+
+def queue_profile_mail(db, email, kind, token, expires):
+    job = secrets.token_hex(16)
+    ending = "?recuperar=1" if kind == "profile_reset" else ""
+    body = f"Abre este enlace privado de REP Academy en los próximos 15 minutos:\n{ORIGIN}/academy/perfil{ending}#{token}"
+    db.execute("INSERT INTO profile_mail(id,email,kind,body,expires) VALUES (?,?,?,?,?)",
+               (job, email, kind, body, expires))
+    return job
+
+
 @app.get("/api/academy/profile")
 def profile_status(request: Request):
-    if not QA_PILOT:
-        fail(404, "Perfil no disponible.")
+    require_profiles()
     with database() as db:
         profile = current_profile(db, request)
         if not profile:
-            return {"profile": None, "registrations": []}
+            return {"profile": None, "registrations": [], "preview": PREVIEW}
         registrations = db.execute(
             "SELECT id,title,state FROM registrations WHERE email=? AND verified=1 ORDER BY created_at DESC",
             (profile["email"],),
         ).fetchall()
-        return {"profile": dict(profile), "registrations": [dict(row) for row in registrations]}
+        return {"profile": dict(profile), "registrations": [dict(row) for row in registrations], "preview": PREVIEW}
+
+
+@app.patch("/api/academy/profile")
+def update_profile(form: ProfileUpdate, request: Request):
+    require_profiles()
+    with database(True) as db:
+        profile = current_profile(db, request)
+        if not profile:
+            fail(401, "Inicia sesión en tu perfil REP.")
+        db.execute("UPDATE profiles SET name=? WHERE email=?", (form.name, profile["email"]))
+        audit(db, profile_token_hash(profile["email"]), "participant", "profile_name_updated")
+    return {"name": form.name}
 
 
 @app.post("/api/academy/profile", status_code=202)
-def create_profile(form: Profile, request: Request):
-    if not QA_PILOT:
-        fail(404, "Perfil no disponible.")
-    limit(request, "profile", 18)
+def create_profile(form: Profile, request: Request, tasks: BackgroundTasks):
+    require_profiles()
+    limit(request, "profile", 10)
     email = form.email.lower()
-    if not form.privacy or not EMAIL.fullmatch(email) or not email.isascii() or not email.endswith(".test"):
-        fail(422, "Usa un correo ficticio .test y acepta el tratamiento de datos.")
+    if not form.privacy or not EMAIL.fullmatch(email) or not email.isascii():
+        fail(422, "Revisa el correo y acepta el tratamiento de datos.")
+    if PREVIEW and not email.endswith(".test"):
+        fail(422, "En la prueba usa un correo ficticio .test.")
     token = secrets.token_urlsafe(32)
-    now = int(time.time())
+    expiry = int(time.time()) + 900
+    now = expiry - 900
+    encoded = passwords.encode_password(form.password.get_secret_value())
     with database(True) as db:
         result = db.execute(
             """INSERT INTO profiles(email,name,activation_hash,activation_expires) VALUES (?,?,?,?)
                ON CONFLICT(email) DO UPDATE SET name=excluded.name, activation_hash=excluded.activation_hash,
                activation_expires=excluded.activation_expires
-               WHERE profiles.session_hash IS NULL AND profiles.activation_expires<=?""",
-            (email, form.name, sha256(token.encode()).hexdigest(), now + 900, now),
+               WHERE profiles.activation_hash IS NOT NULL AND profiles.activation_expires<=?""",
+            (email, form.name, profile_token_hash(token), expiry, now),
         )
-    return {"activation": token if result.rowcount else None}
+        if not result.rowcount:
+            return {"activation": None}
+        db.execute("""INSERT INTO profile_credentials(email,password_hash) VALUES (?,?)
+                      ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash""", (email, encoded))
+        job = queue_profile_mail(db, email, "profile_verify", token, expiry)
+    tasks.add_task(deliver, job, profile_mail=True)
+    return {"activation": token if PREVIEW else None}
 
 
 @app.post("/api/academy/profile/activation")
 def activate_profile(form: ProfileActivation, request: Request, response: Response):
-    if not QA_PILOT:
-        fail(404, "Perfil no disponible.")
+    require_profiles()
     limit(request, "profile_activation", 30)
     token = secrets.token_urlsafe(32)
-    recovery = secrets.token_urlsafe(32)
-    token_hash = sha256(token.encode()).hexdigest()
-    supplied = sha256(form.token.encode()).hexdigest()
     now = int(time.time())
     duration = 7 * 86400
     with database(True) as db:
         result = db.execute(
-            """UPDATE profiles SET activation_hash=NULL,recovery_hash=?,session_hash=?,session_expires=?
+            """UPDATE profiles SET activation_hash=NULL,recovery_hash=NULL,session_hash=?,session_expires=?
                WHERE activation_hash=? AND activation_expires>?""",
-            (sha256(recovery.encode()).hexdigest(), token_hash, now + duration, supplied, now),
+            (profile_token_hash(token), now + duration, profile_token_hash(form.token), now),
         )
         if not result.rowcount:
-            result = db.execute("UPDATE profiles SET session_hash=?,session_expires=? WHERE recovery_hash=?",
-                                (token_hash, now + duration, supplied))
-            if not result.rowcount:
-                fail(401, "El enlace privado no es válido o la activación ya se usó.")
-            recovery = None
-    response.set_cookie("rep_academy_profile", token, max_age=duration, httponly=True,
-                        secure=request.url.scheme == "https" or ORIGIN.startswith("https://"), samesite="strict")
-    return {"active": True, "recovery": recovery}
+            fail(401, "El enlace privado no es válido o la activación ya se usó.")
+    attach_profile_session(request, response, token, duration)
+    return {"active": True}
+
+
+@app.post("/api/academy/profile/login")
+def login_profile(form: ProfileLogin, request: Request, response: Response):
+    require_profiles()
+    limit(request, "profile_login", 16)
+    email = form.email.lower()
+    with database() as db:
+        credentials = db.execute(
+            """SELECT c.password_hash FROM profile_credentials c JOIN profiles p ON p.email=c.email
+               WHERE c.email=? AND p.activation_hash IS NULL""", (email,)
+        ).fetchone()
+    encoded = credentials["password_hash"] if credentials else None
+    if not passwords.password_matches(form.password.get_secret_value(), encoded):
+        fail(401, "El correo o la contraseña no son válidos.")
+    token = secrets.token_urlsafe(32)
+    duration = 7 * 86400
+    with database(True) as db:
+        result = db.execute(
+            """UPDATE profiles SET session_hash=?,session_expires=?
+               WHERE email=? AND EXISTS (SELECT 1 FROM profile_credentials c WHERE c.email=? AND c.password_hash=?)""",
+            (profile_token_hash(token), int(time.time()) + duration, email, email, encoded),
+        )
+        if not result.rowcount:
+            fail(401, "El correo o la contraseña no son válidos.")
+    attach_profile_session(request, response, token, duration)
+    return {"active": True}
+
+
+@app.post("/api/academy/profile/reset", status_code=202)
+def request_profile_reset(form: ProfileResetRequest, request: Request, tasks: BackgroundTasks):
+    require_profiles()
+    limit(request, "profile_reset", 10)
+    email = form.email.lower()
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    expiry = now + 900
+    with database(True) as db:
+        result = db.execute(
+            """UPDATE profile_credentials SET reset_hash=?,reset_expires=?
+               WHERE email=? AND reset_expires<=?
+                 AND EXISTS (SELECT 1 FROM profiles p WHERE p.email=? AND p.activation_hash IS NULL)""",
+            (profile_token_hash(token), expiry, email, now, email),
+        )
+        if not result.rowcount:
+            return {"reset": None}
+        job = queue_profile_mail(db, email, "profile_reset", token, expiry)
+    tasks.add_task(deliver, job, profile_mail=True)
+    return {"reset": token if PREVIEW else None}
+
+
+@app.post("/api/academy/profile/reset/complete")
+def complete_profile_reset(form: ProfileReset, request: Request, response: Response):
+    require_profiles()
+    limit(request, "profile_reset_complete", 15)
+    supplied = profile_token_hash(form.token)
+    with database() as db:
+        if not db.execute("SELECT 1 FROM profile_credentials WHERE reset_hash=? AND reset_expires>?",
+                          (supplied, int(time.time()))).fetchone():
+            fail(401, "El enlace de recuperación no es válido o venció.")
+    encoded = passwords.encode_password(form.password.get_secret_value())
+    with database(True) as db:
+        updated = db.execute(
+            """UPDATE profile_credentials SET password_hash=?,reset_hash=NULL,reset_expires=0
+               WHERE reset_hash=? AND reset_expires>? RETURNING email""",
+            (encoded, supplied, int(time.time())),
+        ).fetchone()
+        if not updated:
+            fail(401, "El enlace de recuperación no es válido o venció.")
+        db.execute("UPDATE profiles SET session_hash=NULL,session_expires=0,recovery_hash=NULL WHERE email=?",
+                   (updated["email"],))
+        audit(db, profile_token_hash(updated["email"]), "participant", "profile_password_reset")
+    response.delete_cookie("rep_academy_profile")
+    return {"active": False}
 
 
 @app.post("/api/academy/profile/logout")
 def logout_profile(request: Request, response: Response):
-    if not QA_PILOT:
-        fail(404, "Perfil no disponible.")
+    require_profiles()
     token = request.cookies.get("rep_academy_profile", "")
     if re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         with database(True) as db:
-            db.execute("UPDATE profiles SET session_expires=0 WHERE session_hash=?",
-                       (sha256(token.encode()).hexdigest(),))
+            db.execute("UPDATE profiles SET session_hash=NULL,session_expires=0 WHERE session_hash=?",
+                       (profile_token_hash(token),))
     response.delete_cookie("rep_academy_profile")
     return {"active": False}
 
@@ -515,7 +699,7 @@ def register(form: Registration, request: Request, tasks: BackgroundTasks):
     record = secrets.token_hex(10)
     with database(True) as db:
         profile = current_profile(db, request)
-        if QA_PILOT and (not profile or email != profile["email"]):
+        if profiles_enabled() and (not profile or email != profile["email"]):
             fail(401, "Activa tu perfil REP para solicitar un cupo.")
         item = product(db, form.product)
         if not can_register(form.product, item) or form.modality not in modalities(item):
@@ -617,7 +801,8 @@ async def receipt(request: Request):
 
 
 @app.get("/api/academy/admin")
-def dashboard(q: str = "", _actor=Depends(admin)):
+def dashboard(q: str = "", actor=Depends(admin)):
+    roles = allowed_roles(actor)
     search = "%"+q.strip()[:120].lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")+"%"
     with database() as db:
         keys = set(BASE) | {r[0] for r in db.execute("SELECT id FROM products")}
@@ -636,12 +821,17 @@ def dashboard(q: str = "", _actor=Depends(admin)):
              WHERE lower(title || ' ' || name || ' ' || email || ' ' || id) LIKE ? ESCAPE '!'
              ORDER BY created_at DESC, id DESC LIMIT 200
         """, (search,))]
-        return {"products": [{k: v for k, v in item.items() if k in Product.model_fields or k == "id"} for item in products],
-                "report": report, "registrations": registrations, "preview": PREVIEW}
+        return {"products": [{k: v for k, v in item.items() if k in Product.model_fields or k == "id"}
+                             for item in products] if "catalog" in roles else [],
+                "report": report if "finance" in roles else [],
+                "registrations": registrations if roles.intersection({"finance", "academic"}) else [],
+                "roles": sorted(roles), "can_approve_offers": actor == ADMIN, "preview": PREVIEW}
 
 
 @app.get("/api/academy/admin/registration/{record}")
-def admin_registration(record: str, _actor=Depends(admin)):
+def admin_registration(record: str, actor=Depends(admin)):
+    require_role(actor, "academic", "finance")
+    roles = allowed_roles(actor)
     with database() as db:
         row = db.execute("SELECT id,title,product,modality,state,amount,verified,instructions FROM registrations WHERE id=?", (record,)).fetchone()
         if not row:
@@ -649,14 +839,15 @@ def admin_registration(record: str, _actor=Depends(admin)):
         return {
             "registration": dict(row),
             "periods": [dict(p) for p in monthly_periods(db, record)] if is_monthly(row) else [],
-            "receipts": [dict(r) for r in db.execute("SELECT id,reference,amount,state,bank_reference FROM receipts WHERE registration=? ORDER BY id DESC", (record,))],
-            "mail": [dict(r) for r in db.execute("SELECT id,kind,state,created_at FROM mail WHERE registration=?", (record,))],
+            "receipts": [dict(r) for r in db.execute("SELECT id,reference,amount,state,bank_reference FROM receipts WHERE registration=? ORDER BY id DESC", (record,))] if "finance" in roles else [],
+            "mail": [dict(r) for r in db.execute("SELECT id,kind,state,created_at FROM mail WHERE registration=?", (record,))] if "mail" in roles else [],
             "audit": [dict(r) for r in db.execute("SELECT actor,action,details,created_at FROM audit WHERE subject=? ORDER BY id DESC", (record,))],
         }
 
 
 @app.get("/api/academy/admin/product/{key}")
-def admin_product(key: str, _actor=Depends(admin)):
+def admin_product(key: str, actor=Depends(admin)):
+    require_role(actor, "catalog")
     with database() as db:
         item = product(db, key)
         if not item:
@@ -668,6 +859,7 @@ def admin_product(key: str, _actor=Depends(admin)):
 
 @app.put("/api/academy/admin/product/{key}")
 def save_product(key: str, form: Product, actor=Depends(admin)):
+    require_role(actor, "catalog")
     if not ID.fullmatch(key):
         fail(422, "El identificador debe usar letras minúsculas, números y guiones.")
     for date in (form.date, form.endDate):
@@ -692,6 +884,11 @@ def save_product(key: str, form: Product, actor=Depends(admin)):
     general, member = cents(form.generalPrice), cents(form.preferredPrice)
     if member is not None and (general is None or member > general):
         fail(422, "La tarifa preferencial requiere una tarifa general igual o mayor.")
+    if form.commercialApproved and actor != ADMIN:
+        fail(403, "Solo la coordinación responsable puede aprobar la oferta.")
+    if form.commercialApproved and (general is None or form.group == "courses"
+                                    and not (form.recordingsAvailable and form.classroom)):
+        fail(422, "Confirma el precio y, para cursos grabados, la disponibilidad y el aula.")
     fields = form.model_dump(exclude={"classroom", "generalPrice", "preferredPrice"})
     if form.options is None:
         fields.pop("options")
@@ -707,6 +904,7 @@ def save_product(key: str, form: Product, actor=Depends(admin)):
 
 @app.put("/api/academy/admin/cover/{key}")
 async def set_cover(key: str, request: Request, actor=Depends(admin)):
+    require_role(actor, "catalog")
     image = image_data(await request.body())
     with database(True) as db:
         if not db.execute("SELECT 1 FROM products WHERE id=?", (key,)).fetchone():
@@ -718,6 +916,7 @@ async def set_cover(key: str, request: Request, actor=Depends(admin)):
 
 @app.get("/api/academy/admin/receipt/{receipt_id}")
 def evidence_image(receipt_id: int, actor=Depends(admin)):
+    require_role(actor, "finance")
     with database(True) as db:
         row = db.execute("SELECT registration,image FROM receipts WHERE id=?", (receipt_id,)).fetchone()
         if not row:
@@ -728,6 +927,7 @@ def evidence_image(receipt_id: int, actor=Depends(admin)):
 
 @app.post("/api/academy/admin/receipt/{receipt_id}")
 def reconcile(receipt_id: int, form: ReceiptReview, actor=Depends(admin)):
+    require_role(actor, "finance")
     with database(True) as db:
         row = db.execute("SELECT * FROM receipts WHERE id=?", (receipt_id,)).fetchone()
         if not row:
@@ -756,6 +956,7 @@ def reconcile(receipt_id: int, form: ReceiptReview, actor=Depends(admin)):
 
 @app.post("/api/academy/admin/registration/{record}")
 def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor=Depends(admin)):
+    require_role(actor, "finance" if form.action in {"quote", "monthly_quote", "cancel"} else "academic")
     job = None
     with database(True) as db:
         row = db.execute("SELECT * FROM registrations WHERE id=?", (record,)).fetchone()
@@ -776,7 +977,7 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
                     fail(422, "Documenta la autorización de la diferencia de precio.")
                 approve_periods(db, row, item, form.periods)
                 db.execute("UPDATE registrations SET amount=?,instructions=?,member_verified=? WHERE id=?",
-                           (amount, form.instructions, form.membership_verified, record))
+                           (amount, form.instructions, int(form.membership_verified), record))
                 state = "quoted"
                 job = queue(db, record, "quote", f"REP revisó tu solicitud para {row['title']}. Consulta el importe y las instrucciones en tu enlace privado de seguimiento.")
             case "monthly_quote" if is_monthly(row) and row["state"] in {"enrolled", "access"} and item and item["active"]:
@@ -819,12 +1020,37 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
 
 
 @app.post("/api/academy/admin/mail/{job}")
-def retry_mail(job: str, tasks: BackgroundTasks, _actor=Depends(admin)):
+def retry_mail(job: str, tasks: BackgroundTasks, actor=Depends(admin)):
+    require_role(actor, "mail")
     with database() as db:
         row = db.execute("SELECT state FROM mail WHERE id=?", (job,)).fetchone()
         if not row or row[0] != "queued":
             fail(409, "Solo se pueden despachar mensajes que aún están en cola.")
     tasks.add_task(deliver, job)
+    return {"state": "queued"}
+
+
+@app.get("/api/academy/admin/profile-mail")
+def pending_profile_mail(actor=Depends(admin)):
+    require_role(actor, "mail")
+    with database() as db:
+        jobs = db.execute(
+            """SELECT id,kind,state,created_at FROM profile_mail
+               WHERE state IN ('queued','review','sending') AND expires>?
+               ORDER BY created_at DESC LIMIT 50""", (int(time.time()),)
+        )
+        return {"jobs": [dict(row) for row in jobs]}
+
+
+@app.post("/api/academy/admin/profile-mail/{job}")
+def retry_profile_mail(job: str, tasks: BackgroundTasks, actor=Depends(admin)):
+    require_role(actor, "mail")
+    with database() as db:
+        row = db.execute("SELECT 1 FROM profile_mail WHERE id=? AND state='queued' AND expires>?",
+                         (job, int(time.time()))).fetchone()
+        if not row:
+            fail(409, "Solo se pueden despachar mensajes vigentes en cola.")
+    tasks.add_task(deliver, job, profile_mail=True)
     return {"state": "queued"}
 
 

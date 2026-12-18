@@ -1,7 +1,10 @@
 """Integration tests with temporary storage and simulated transfers."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from hashlib import sha256
+import hmac
 from io import BytesIO
+import json
 from pathlib import Path
 import os
 import secrets
@@ -26,19 +29,58 @@ def image(color):
     return output.getvalue()
 
 
+class MailTest(unittest.TestCase):
+    def test_signed_dispatch_and_retry_classification(self):
+        secret = secrets.token_urlsafe(32)
+        job = "a" * 32
+
+        def reply(result, origin="https://script.googleusercontent.com/test"):
+            response = BytesIO(json.dumps(result).encode())
+            response.url = origin
+            return response
+
+        def dispatch():
+            return academy.mail.dispatch("https://script.google.com/macros/s/ficticio/exec", secret,
+                                         job=job, kind="profile_reset", email="qa@example.test",
+                                         body="Recuperación ficticia")
+
+        with patch.object(academy.mail, "urlopen", return_value=reply({"id": job, "ok": True})) as send:
+            self.assertEqual(dispatch(), "accepted")
+            request = send.call_args.args[0]
+            envelope = json.loads(request.data)
+            self.assertEqual(envelope["signature"], hmac.new(secret.encode(), envelope["payload"].encode(), sha256).hexdigest())
+            self.assertEqual(json.loads(envelope["payload"])["to"], "qa@example.test")
+
+        for result, origin, expected in [
+            ({"id": job, "error": "quota"}, "https://script.google.com/test", "queued"),
+            ({"id": job, "error": "review"}, "https://script.google.com/test", "review"),
+            ({"id": "otro", "ok": True}, "https://script.google.com/test", "review"),
+            ({"id": job, "ok": True}, "https://ejemplo.test/test", "review"),
+        ]:
+            with self.subTest(result=result, origin=origin):
+                with patch.object(academy.mail, "urlopen", return_value=reply(result, origin)):
+                    self.assertEqual(dispatch(), expected)
+
+
 class AcademyTest(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "test.sqlite"
         self.secret = secrets.token_urlsafe(32)
-        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "QA_PILOT", "ADMIN", "ADMIN_SECRET", "ORIGIN")}
+        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "QA_PILOT", "ENABLE_PROFILES", "ADMIN", "ADMIN_SECRET", "ORIGIN", "PUBLIC_ORIGIN", "SCHEMA", "DATABASE_URL")}
         academy.DB = self.path
         academy.PREVIEW = True
         academy.QA_PILOT = False
+        academy.ENABLE_PROFILES = False
         academy.ADMIN = ADMIN
         academy.ADMIN_SECRET = self.secret
         academy.ORIGIN = "http://testserver"
+        academy.PUBLIC_ORIGIN = ""
+        academy.DATABASE_URL = os.getenv("REP_ACADEMY_TEST_DSN", "")
+        if academy.DATABASE_URL:
+            academy.SCHEMA = "rep_test_" + secrets.token_hex(8)
+            self.addCleanup(self.drop_test_schema, academy.DATABASE_URL, academy.SCHEMA)
         academy.limits.clear()
         self.client = self.enterContext(TestClient(academy.app))
         self.credentials = ADMIN, self.secret
@@ -47,6 +89,11 @@ class AcademyTest(unittest.TestCase):
     def restore(self):
         for key, value in self.saved.items():
             setattr(academy, key, value)
+
+    def drop_test_schema(self, dsn, schema):
+        with academy.storage.psycopg.connect(dsn) as connection:
+            connection.execute(academy.storage.psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE")
+                               .format(academy.storage.psycopg.sql.Identifier(schema)))
 
     def admin(self, suffix, method="GET", **kwargs):
         return self.client.request(method, PREFIX+"admin"+suffix, auth=self.credentials, headers=HEADERS, **kwargs)
@@ -84,18 +131,20 @@ class AcademyTest(unittest.TestCase):
         quote = self.admin(admin_path, "POST", json={"action":"quote","amount":30,"instructions":"Transferencia ficticia."})
         self.assertEqual(quote.status_code, 200, quote.text)
         self.assertEqual(self.receipt(headers, "PRUEBA-1", 5, "red").status_code, 201)
+        first_receipt = "/receipt/" + str(self.admin(admin_path).json()["receipts"][0]["id"])
         self.assertEqual(self.receipt(headers, "PRUEBA-2", 5, "red").status_code, 409)
         self.assertEqual(self.receipt(headers, "PRUEBA-1", 5, "green").status_code, 409)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
-        self.assertEqual(self.admin("/receipt/1", "POST", json={
+        self.assertEqual(self.admin(first_receipt, "POST", json={
             "approved":True,"bank_reference":"BANCO-001","amount":5,"evidence":"Abono sintético.",
         }).status_code, 200)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
         self.assertEqual(self.receipt(headers, "PRUEBA-3", 25, "green").status_code, 201)
-        self.assertEqual(self.admin("/receipt/2", "POST", json={
+        second_receipt = "/receipt/" + str(self.admin(admin_path).json()["receipts"][0]["id"])
+        self.assertEqual(self.admin(second_receipt, "POST", json={
             "approved":True,"bank_reference":"BANCO-001","amount":25,"evidence":"Abono sintético.",
         }).status_code, 409)
-        self.assertEqual(self.admin("/receipt/2", "POST", json={
+        self.assertEqual(self.admin(second_receipt, "POST", json={
             "approved":True,"bank_reference":"BANCO-002","amount":25,"evidence":"Abono sintético.",
         }).status_code, 200)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 200)
@@ -140,6 +189,28 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(self.client.get(PREFIX+"catalog").json()["changes"], [{"id":"capacitacion-de-prueba","active":False}])
         self.assertEqual(self.client.get(PREFIX+"cover/capacitacion-de-prueba").status_code, 404)
 
+    def test_commercial_approval_and_separate_operator_permissions(self):
+        catalog = ("catalogo@example.test", secrets.token_urlsafe(30))
+        finance = ("finanzas@example.test", secrets.token_urlsafe(30))
+        operators = {catalog[0]:(catalog[1], frozenset({"catalog"})),
+                     finance[0]:(finance[1], frozenset({"finance"}))}
+        product = {"group":"events","title":"Preparación EHEP","kind":"Preparación",
+                   "description":"Ficha académica ficticia","generalPrice":30}
+        with patch.dict(academy.OPERATORS, operators), patch.object(academy, "PREVIEW", False):
+            self.assertEqual(self.client.get(PREFIX+"offer/ehep").status_code, 404)
+            self.assertNotIn("ehep", self.client.get(PREFIX+"catalog").json()["enrollment_programs"])
+            for auth in (catalog, finance):
+                blocked = self.client.put(PREFIX+"admin/product/ehep", auth=auth, headers=HEADERS,
+                                          json={**product,"commercialApproved":True})
+                self.assertEqual(blocked.status_code, 403)
+            response = self.admin("/product/ehep", "PUT", json={**product,"commercialApproved":True})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn("ehep", self.client.get(PREFIX+"catalog").json()["enrollment_programs"])
+            self.assertEqual(self.client.get(PREFIX+"offer/ehep").status_code, 200)
+            self.assertEqual(self.client.get(PREFIX+"admin/receipt/1", auth=catalog).status_code, 403)
+            self.assertEqual(self.client.get(PREFIX+"admin/product/ehep", auth=finance).status_code, 403)
+            self.assertEqual(self.client.post(PREFIX+"admin/mail/unknown", auth=finance, headers=HEADERS).status_code, 403)
+
     def test_one_profile_ehep_then_esquemas_with_manual_receipts(self):
         clock = self.enterContext(patch.object(academy, "datetime", wraps=datetime))
         clock.now.return_value = datetime(2026, 12, 21, tzinfo=ZoneInfo("America/Guayaquil"))
@@ -147,14 +218,16 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(self.client.get(PREFIX+"offer/ados-adi").status_code, 404)
         email = "persona@example.test"
         person = {"name": "Participante de prueba", "email": email, "privacy": True}
+        password = "sintetica QA inicial 2026"
+        new_password = "sintetica QA restaurada 2026"
+        credentials = {"email": email, "password": password}
         ehep = {**person, "product": "ehep", "modality": "Preparación EHEP", "tariff": "general"}
         self.assertEqual(self.client.post(PREFIX+"registrations", headers=HEADERS, json=ehep).status_code, 401)
-        created = self.client.post(PREFIX+"profile", headers=HEADERS, json=person)
+        created = self.client.post(PREFIX+"profile", headers=HEADERS, json={**person, "password": password})
         activation = created.json()["activation"]
         self.assertTrue(activation)
         activated = self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": activation})
         self.assertTrue(activated.json()["active"])
-        recovery = activated.json()["recovery"]
         self.assertEqual(self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": activation}).status_code, 401)
         self.assertEqual(self.client.post(PREFIX+"registrations", headers=HEADERS, json={**ehep, "email": "otra@example.test"}).status_code, 401)
         self.admin("/product/ehep", "PUT", json={
@@ -219,9 +292,25 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(result["paid"], 4500)
         self.assertEqual([r["state"] for r in result["periods"]], ["verified"]*3)
         self.assertEqual(len(self.client.get(PREFIX+"profile").json()["registrations"]), 2)
+        self.client.patch(PREFIX+"profile", headers=HEADERS, json={"name":"Nombre de QA actualizado"}).raise_for_status()
+        self.assertEqual(self.client.get(PREFIX+"profile").json()["profile"]["name"], "Nombre de QA actualizado")
         self.client.post(PREFIX+"profile/logout", headers=HEADERS).raise_for_status()
         self.assertEqual(self.client.get(PREFIX+"registration", headers=headers).status_code, 401)
-        self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": recovery}).raise_for_status()
+        self.client.post(PREFIX+"profile/login", headers=HEADERS, json=credentials).raise_for_status()
+        session = self.client.cookies.get("rep_academy_profile")
+        reset = self.client.post(PREFIX+"profile/reset", headers=HEADERS, json={"email":email}).json()["reset"]
+        body = {"token":reset, "password":new_password}
+        self.client.post(PREFIX+"profile/reset/complete", headers=HEADERS, json=body).raise_for_status()
+        self.assertEqual(self.client.post(PREFIX+"profile/reset/complete", headers=HEADERS, json=body).status_code, 401)
+        self.assertEqual(self.client.get(
+            PREFIX+"registration", headers={**headers, "Cookie":f"rep_academy_profile={session}"}
+        ).status_code, 401)
+        self.assertEqual(self.client.post(PREFIX+"profile/login", headers=HEADERS, json=credentials).status_code, 401)
+        self.client.post(PREFIX+"profile/login", headers=HEADERS,
+                         json={**credentials,"password":new_password}).raise_for_status()
+        self.assertIsNone(self.client.post(PREFIX+"profile/reset", headers=HEADERS,
+                                          json={"email":"no-existe@example.test"}).json()["reset"])
+        self.assertEqual(self.client.get(PREFIX+"registration", headers={**HEADERS, "X-REP-Registration": "0"*20}).status_code, 401)
         self.assertEqual(follow(headers)["paid"], 4500)
         self.assertFalse(self.client.get("/healthz").json()["payments_enabled"])
 

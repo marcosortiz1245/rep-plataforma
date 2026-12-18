@@ -5,7 +5,9 @@ const usd=value=>value===null?'Pendiente':new Intl.NumberFormat('es-EC',{style:'
 const stages={received:'Recibida',quoted:'Cupo revisado',enrolled:'Matriculada',access:'Acceso autorizado',complete:'Requisitos confirmados',certificate:'Certificado registrado',cancelled:'Cancelada'};
 const mailTypes={verify:'Verificación',quote:'Instrucciones',welcome:'Bienvenida'};
 const mailStates={queued:'En cola',sending:'En despacho',accepted:'Aceptado por el servidor de correo',review:'Requiere revisión'};
+const paymentActions=new Set(['quote','monthly_quote','cancel']);
 let record;
+let roles=[];
 
 function node(tag,text,attrs={}){
   const item=document.createElement(tag);
@@ -51,6 +53,13 @@ function row(values){
 async function refresh(selected=selection.value){
   const search=el('search').elements.q.value.trim();
   const data=await api(search?'?q='+encodeURIComponent(search):'');
+  roles=data.roles;
+  el('catalog-admin').hidden=!roles.includes('catalog');
+  el('registration-admin').hidden=!roles.includes('academic')&&!roles.includes('finance');
+  el('finance-admin').hidden=!roles.includes('finance');
+  el('profile-mail-admin').hidden=!roles.includes('mail');
+  el('commercial-approval').hidden=!data.can_approve_offers;
+  productForm.elements.commercialApproved.disabled=!data.can_approve_offers;
   selection.replaceChildren(new Option('Nueva capacitación',''),...data.products.map(item=>new Option(item.title,item.id)));
   selection.value=selected;
   el('registrations').replaceChildren(...data.registrations.map(item=>{
@@ -85,7 +94,7 @@ handle(productForm,async form=>{
   delete data.id;
   delete data.image;
   data.options=data.options.split('\n').map(option=>option.trim()).filter(Boolean);
-  for(const option of ['active','accepting','recordingsAvailable'])data[option]=form.has(option);
+  for(const option of ['active','accepting','recordingsAvailable','commercialApproved'])data[option]=form.has(option);
   for(const price of ['generalPrice','preferredPrice'])data[price]=data[price]||null;
   await api('/product/'+encodeURIComponent(id),{method:'PUT',data});
   if(file.size){
@@ -138,10 +147,14 @@ async function openReview(id, scroll=false){
   const decision=el('decision');
   decision.reset();
   const monthly=registration.product==='esquemas-2026'&&registration.modality==='Mensualidad';
-  const monthlyQuote=decision.querySelector('option[value="monthly_quote"]');
-  monthlyQuote.disabled=monthlyQuote.hidden=!monthly||!['enrolled','access'].includes(registration.state);
-  el('period-input').hidden=!monthly;
-  decision.elements.periods.disabled=!monthly;
+  for(const option of decision.elements.action.options){
+    const canReview=roles.includes(paymentActions.has(option.value)?'finance':'academic');
+    const monthlyAllowed=monthly&&['enrolled','access'].includes(registration.state);
+    option.disabled=option.hidden=!canReview||option.value==='monthly_quote'&&!monthlyAllowed;
+  }
+  decision.elements.action.value=Array.from(decision.elements.action.options).find(option=>!option.disabled)?.value||'';
+  el('period-input').hidden=!monthly||!roles.includes('finance');
+  decision.elements.periods.disabled=el('period-input').hidden;
   el('approved-periods').hidden=!data.periods.length;
   el('approved-periods').replaceChildren(...data.periods.map(item=>
     node('li',`${item.period} · ${{pending:'Comprobante pendiente',verified:'Abono verificado'}[item.state]||'Aprobado para pago'}`)
@@ -176,7 +189,26 @@ handle(el('decision'),async form=>{
   note('Decisión registrada.');
 });
 handle(el('search'),async()=>{await refresh();});
-refresh().then(data=>{
+async function showProfileMail(){
+  const data=await api('/profile-mail');
+  const names={profile_verify:'Activación de perfil',profile_reset:'Recuperación de contraseña'};
+  el('profile-mail').replaceChildren(...data.jobs.map(job=>{
+    const item=node('li',`${names[job.kind]} · ${mailStates[job.state]} · ${job.created_at} UTC`);
+    if(job.state==='queued'){
+      const button=node('button','Despachar',{type:'button'});
+      button.addEventListener('click',async()=>{
+        button.disabled=true;
+        try{await api('/profile-mail/'+job.id,{method:'POST'});await showProfileMail();}
+        catch(error){note(error.message,true);}
+        finally{button.disabled=false;}
+      });
+      item.append(' ',button);
+    }
+    return item;
+  }));
+}
+refresh().then(async data=>{
   if(data.preview)note('Entorno de prueba. Los correos quedan en la cola simulada.');
-  return editProduct('');
+  if(roles.includes('catalog')) await editProduct('');
+  if(roles.includes('mail')) await showProfileMail();
 }).catch(error=>note(error.message,true));

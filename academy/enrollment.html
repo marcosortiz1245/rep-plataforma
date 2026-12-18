@@ -17,12 +17,33 @@
 <p id="profile-explanation">Crea tu perfil una vez. Podrás solicitar cupo en distintas formaciones y consultar cada inscripción desde aquí.</p>
 <form id="profile-create" hidden>
 <label>Nombres y apellidos <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>
-<label>Correo ficticio para QA <input name="email" type="email" required maxlength="254" placeholder="persona@ejemplo.test"></label>
-<label><input type="checkbox" name="privacy" required><span>Acepto que REP use estos datos ficticios para el ensayo de inscripción.</span></label>
-<button>Crear perfil de prueba</button>
+<label>Correo electrónico <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<label>Contraseña <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+<label><input type="checkbox" name="privacy" required><span>Acepto que REP use mis datos para gestionar el perfil y las inscripciones.</span></label>
+<button>Crear perfil</button>
+</form>
+<form id="profile-login" hidden>
+<h3>Iniciar sesión</h3>
+<label>Correo del perfil <input name="email" type="email" required maxlength="254" autocomplete="username"></label>
+<label>Contraseña del perfil <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"></label>
+<button>Entrar a mi perfil</button>
+</form>
+<form id="profile-reset" hidden>
+<h3>Recuperar contraseña</h3>
+<label>Correo de recuperación <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<button>Solicitar enlace de recuperación</button>
+</form>
+<form id="profile-reset-complete" hidden>
+<h3>Restablecer contraseña</h3>
+<label>Nueva contraseña <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+<button>Guardar nueva contraseña</button>
 </form>
 <div id="profile-summary" hidden>
 <p id="profile-name"></p>
+<form id="profile-update">
+<label>Nombre del perfil <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>
+<button>Actualizar nombre</button>
+</form>
 <h3>Mis inscripciones</h3>
 <ul id="profile-registrations"></ul>
 <div class="actions">
@@ -42,7 +63,7 @@
 <li>Si corresponde, realiza el pago manual y adjunta el comprobante en tu seguimiento privado.</li>
 <li>REP verifica el abono y autoriza el aula en Google Classroom.</li>
 </ol>
-<a id="profile-link" class="button" href="/academy/perfil" hidden>Crear mi perfil de prueba</a>
+<a id="profile-link" class="button" href="/academy/perfil" hidden>Crear perfil o iniciar sesión</a>
 </section>
 <form id="register" class="panel" hidden>
 <label>Nombres y apellidos <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>

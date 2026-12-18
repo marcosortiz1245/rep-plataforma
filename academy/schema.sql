@@ -47,6 +47,23 @@ CREATE TABLE IF NOT EXISTS profiles (
     session_expires INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS profile_credentials (
+    email TEXT PRIMARY KEY REFERENCES profiles(email),
+    password_hash TEXT NOT NULL,
+    reset_hash TEXT UNIQUE,
+    reset_expires INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS profile_mail (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL REFERENCES profiles(email),
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    expires INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY,
     subject TEXT NOT NULL,

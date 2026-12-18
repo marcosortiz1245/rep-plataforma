@@ -1,7 +1,9 @@
 const REP_SUBJECTS = {
   verify: 'Verifica tu correo en REP Academy',
   quote: 'Instrucciones de REP Academy',
-  welcome: 'Bienvenida a REP Academy'
+  welcome: 'Bienvenida a REP Academy',
+  profile_verify: 'Activa tu perfil en REP Academy',
+  profile_reset: 'Recupera tu acceso a REP Academy'
 };
 
 function doPost(event) {
@@ -31,8 +33,9 @@ function doPost(event) {
     return reject('invalid');
   }
 
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return reject('invalid');
   const {id, kind, to, body, timestamp} = message;
-  if (!/^[\da-f]{32}$/.test(id) || !Object.prototype.hasOwnProperty.call(REP_SUBJECTS, kind)
+  if (typeof id !== 'string' || !/^[\da-f]{32}$/.test(id) || !Object.prototype.hasOwnProperty.call(REP_SUBJECTS, kind)
       || typeof to !== 'string' || to.length > 254 || !/^[\w.!#$%&'*+/=?^\x60{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(to)
       || typeof body !== 'string' || body.length > 6000
       || !Number.isSafeInteger(timestamp) || Math.abs(Date.now()/1000 - timestamp) > 180) {
@@ -42,13 +45,15 @@ function doPost(event) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return reject('busy', id);
   try {
-    const cache = CacheService.getScriptCache();
-    if (cache.get(id) === 'accepted') return reply({ok: true, id});
-    if (cache.get(id) === 'sending') return reject('review', id);
+    const properties = PropertiesService.getScriptProperties();
+    const key = 'rep_mail_' + id;
+    const state = properties.getProperty(key);
+    if (state === 'accepted') return reply({ok: true, id});
+    if (state) return reject('review', id);
     if (MailApp.getRemainingDailyQuota() < 1) return reject('quota', id);
-    cache.put(id, 'sending', 600);
+    properties.setProperty(key, 'sending');
     MailApp.sendEmail({to, subject: REP_SUBJECTS[kind], body, name: 'REP Academy'});
-    cache.put(id, 'accepted', 600);
+    properties.setProperty(key, 'accepted');
     return reply({ok: true, id});
   } catch (error) {
     return reject('review', id);
