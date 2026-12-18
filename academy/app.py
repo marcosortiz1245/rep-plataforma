@@ -1,5 +1,5 @@
 """REP Academy, served alongside the public portal by the Render web runtime."""
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -9,31 +9,33 @@ import os
 from pathlib import Path
 import re
 import secrets
-import smtplib
-import sqlite3
-import ssl
 import threading
 import time
-from email.message import EmailMessage
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import mail, storage
+
 HERE = Path(__file__).parent
 ROOT = HERE.parent
 MODE = os.getenv("REP_ACADEMY_MODE", "preview")
-PREVIEW = MODE == "preview"
+PREVIEW = MODE != "production"
+DATABASE_URL = os.getenv("REP_ACADEMY_DATABASE_URL", "")
+SCHEMA = "rep_academy_smoke" if MODE == "smoke" else "rep_academy"
+PUBLIC_ORIGIN = os.getenv("REP_ACADEMY_PUBLIC_ORIGIN", "").rstrip("/")
 ORIGIN = (os.getenv("REP_ACADEMY_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL", "")).rstrip("/")
 DB = Path(os.getenv("REP_ACADEMY_DB", str(HERE / "preview.sqlite")))
 ADMIN = os.getenv("REP_ACADEMY_ADMIN", "")
 ADMIN_SECRET = os.getenv("REP_ACADEMY_ADMIN_SECRET", "")
-SMTP_HOST = os.getenv("REP_ACADEMY_SMTP_HOST", "")
-SMTP_FROM = os.getenv("REP_ACADEMY_SMTP_FROM", "")
+MAIL_URL = os.getenv("REP_ACADEMY_MAIL_URL", "")
+MAIL_SECRET = os.getenv("REP_ACADEMY_MAIL_SECRET", "")
 MAX_IMAGE = 3 * 1024 * 1024
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
@@ -45,33 +47,26 @@ limits = {}
 limits_lock = threading.Lock()
 
 
-@contextmanager
 def database(write=False):
-    connection = sqlite3.connect(DB, timeout=10, isolation_level=None)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    try:
-        connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        yield connection
-        connection.commit()
-    finally:
-        connection.close()
+    return storage.transaction(DB, DATABASE_URL, SCHEMA, write)
 
 
 @asynccontextmanager
 async def lifespan(_app):
-    if MODE not in {"preview", "production"}:
+    if MODE not in {"preview", "smoke", "production"}:
         raise RuntimeError("Modo de Academy inválido")
     if PREVIEW and ADMIN and not ADMIN.lower().endswith(".test"):
         raise RuntimeError("El administrador de prueba debe usar un correo .test")
+    if MODE in {"smoke", "production"}:
+        if not (checked_url(ORIGIN) and checked_url(PUBLIC_ORIGIN) and DATABASE_URL and len(ADMIN_SECRET) >= 32 and ADMIN):
+            raise RuntimeError("Academy requiere PostgreSQL, orígenes HTTPS y administrador")
     if not PREVIEW:
-        mounted = next((p for p in DB.resolve().parents if p != Path("/") and p.is_mount()), None)
-        if not (checked_url(ORIGIN) and mounted and len(ADMIN_SECRET) >= 32 and ADMIN and SMTP_HOST and SMTP_FROM):
-            raise RuntimeError("Academy requiere origen HTTPS, volumen persistente, administrador y SMTP")
+        mail_path = urlsplit(MAIL_URL).path
+        if not (checked_url(MAIL_URL, ("script.google.com",)) and re.fullmatch(r"/macros/s/[\w-]+/exec", mail_path)
+                and len(MAIL_SECRET) >= 32):
+            raise RuntimeError("Academy requiere el puente autorizado de Google Apps Script")
     os.umask(0o077)
-    with sqlite3.connect(DB) as db:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.executescript((HERE / "schema.sql").read_text())
+    storage.initialize(DB, DATABASE_URL, SCHEMA)
     yield
 
 
@@ -87,7 +82,7 @@ async def protect(request: Request, next_handler):
             return Response(status_code=413)
         expected = ORIGIN or f"{request.url.scheme}://{request.url.netloc}"
         supplied = request.headers.get("origin")
-        if (supplied and supplied != expected) or request.headers.get("x-rep-academy") != "1":
+        if (supplied and supplied not in {expected, PUBLIC_ORIGIN}) or request.headers.get("x-rep-academy") != "1":
             return Response(status_code=403)
     result = await next_handler(request)
     result.headers["X-Content-Type-Options"] = "nosniff"
@@ -259,20 +254,7 @@ def deliver(job):
         if not row:
             return
         db.execute("UPDATE mail SET state='sending' WHERE id=?", (job,))
-    message = EmailMessage()
-    message["From"] = SMTP_FROM
-    message["To"] = row["email"]
-    message["Subject"] = {"verify": "Verifica tu correo en REP Academy", "welcome": "Bienvenida a REP Academy", "quote": "Instrucciones de REP Academy"}[row["kind"]]
-    message["Message-ID"] = f"<{job}@{urlsplit(ORIGIN).hostname}>"
-    message.set_content(row["body"])
-    try:
-        with smtplib.SMTP_SSL(SMTP_HOST, int(os.getenv("REP_ACADEMY_SMTP_PORT", "465")), timeout=15, context=ssl.create_default_context()) as smtp:
-            if os.getenv("REP_ACADEMY_SMTP_USER"):
-                smtp.login(os.environ["REP_ACADEMY_SMTP_USER"], os.environ["REP_ACADEMY_SMTP_SECRET"])
-            smtp.send_message(message)
-        state = "accepted"
-    except (OSError, smtplib.SMTPException, KeyError):
-        state = "review"
+    state = mail.dispatch(MAIL_URL, MAIL_SECRET, job=job, kind=row["kind"], email=row["email"], body=row["body"])
     with database(True) as db:
         db.execute("UPDATE mail SET state=?, body=CASE WHEN ?='accepted' THEN '' ELSE body END WHERE id=?", (state, state, job))
 
@@ -390,10 +372,11 @@ def register(form: Registration, request: Request, tasks: BackgroundTasks):
             (record, form.product, item["title"], form.name, email, form.modality, form.tariff, sha256(token.encode()).hexdigest()),
         )
         audit(db, record, "participant", "received")
-        link = f"/academy/seguimiento#{token}"
-        job = queue(db, record, "verify", f"Verifica tu correo y consulta tu solicitud privada:\n{ORIGIN}{link}")
+        link = f"/academy/seguimiento#{token}" if not PUBLIC_ORIGIN else f"/academy/enrollment.html?seguimiento=1#{token}"
+        public_url = PUBLIC_ORIGIN + link if PUBLIC_ORIGIN else link
+        job = queue(db, record, "verify", f"Verifica tu correo y consulta tu solicitud privada:\n{PUBLIC_ORIGIN or ORIGIN}{link}")
     tasks.add_task(deliver, job)
-    return {"preview": PREVIEW, "tracking": link if PREVIEW else None}
+    return {"preview": PREVIEW, "tracking": public_url if PREVIEW else None}
 
 
 @app.post("/api/academy/verification")
@@ -445,7 +428,7 @@ async def receipt(request: Request):
         try:
             db.execute("INSERT INTO receipts(registration,reference,fingerprint,image,amount) VALUES (?,?,?,?,?)",
                        (row["id"], reference, sha256(image).hexdigest(), image, amount))
-        except sqlite3.IntegrityError:
+        except storage.integrity_errors:
             fail(409, "La referencia o imagen ya está registrada.")
         audit(db, row["id"], "participant", "receipt_received", reference)
     return {"state": "pending"}
@@ -577,7 +560,7 @@ def reconcile(receipt_id: int, form: ReceiptReview, actor=Depends(admin)):
                 fail(409, "El abono excede el saldo confirmado.")
             try:
                 db.execute("UPDATE receipts SET state='verified',bank_reference=? WHERE id=?", (reference, receipt_id))
-            except sqlite3.IntegrityError:
+            except storage.integrity_errors:
                 fail(409, "La referencia bancaria ya fue conciliada.")
         else:
             db.execute("UPDATE receipts SET state='rejected' WHERE id=?", (receipt_id,))
@@ -622,7 +605,7 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
             case "certificate" if row["state"] == "complete" and form.evidence:
                 try:
                     db.execute("UPDATE registrations SET certificate=? WHERE id=?", (form.evidence, record))
-                except sqlite3.IntegrityError:
+                except storage.integrity_errors:
                     fail(409, "La referencia del certificado ya está asignada.")
                 state = "certificate"
             case "cancel" if row["state"] in {"received", "quoted"} and paid(db, record) == 0 and form.evidence:
@@ -644,3 +627,12 @@ def retry_mail(job: str, tasks: BackgroundTasks, _actor=Depends(admin)):
             fail(409, "Solo se pueden despachar mensajes que aún están en cola.")
     tasks.add_task(deliver, job)
     return {"state": "queued"}
+
+
+if PUBLIC_ORIGIN:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[PUBLIC_ORIGIN],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type", "X-REP-Academy"],
+    )

@@ -20,20 +20,25 @@ python -m uvicorn academy.app:app --host 127.0.0.1 --port 3000
 1. Verifica la edición y disponibilidad de una capacitación antes de abrir inscripciones. La ficha permite configurar un formulario público de inscripción comprobado o utilizar el formulario centralizado. Los formularios externos conservan su propia operación y sus resultados quedan fuera de las métricas de la inscripción centralizada.
 2. El participante confirma su correo desde el enlace privado de seguimiento. REP revisa el cupo, verifica la membresía si se solicitó una tarifa preferencial y registra el precio y las instrucciones autorizadas. Los abonos se reciben por separado cuando la oferta lo requiere.
 3. El equipo compara el comprobante con el abono efectivamente recibido. Registra en el panel el importe exacto y la referencia bancaria única. La confirmación de matrícula requiere que todo el importe acordado esté conciliado, o que el importe aprobado sea cero.
-4. La matrícula genera un correo de bienvenida en la cola. El estado «Aceptado por el servidor de correo» identifica aceptación SMTP. Si el estado es «Requiere revisión» o permanece en «En despacho», verifica la evidencia en el proveedor antes de reenviar. El botón de despacho solo procesa correos que siguen en cola.
+4. La matrícula genera un correo de bienvenida en la cola. El estado «Aceptado por el servidor de correo» identifica aceptación de Google MailApp. Si el estado es «Requiere revisión» o permanece en «En despacho», verifica la evidencia en el proveedor antes de reenviar. El botón de despacho solo procesa correos que siguen en cola.
 5. Para el aula, autoriza e invita al correo verificado en Classroom y documenta la evidencia en el panel. El participante podrá ver el enlace privado desde el seguimiento de su solicitud. Configura Classroom con acceso restringido a usuarios invitados. Para certificados, verifica los requisitos y registra la referencia única de la emisión institucional.
 
-## Render
+## Render Free y Neon
 
-`rep-plataforma` se publica como **Static Site** desde `main`. El formulario centralizado requiere un **Web Service** que sirva este mismo HTML y la API en el mismo origen. Los servicios `rep-5-preview`, `rep-piloto-5` y `rep-admin-staging-z0zd` ejecutan otros pilotos. Conservan sus ramas y prestan soporte a sus flujos de prueba.
-
-Configuración del Web Service una vez aprobado el despliegue:
+El sitio estático `rep-plataforma` conserva el catálogo y las pantallas públicas. El servicio web gratuito procesa inscripciones en PostgreSQL. Render puede reactivar el servicio después de un período de inactividad. Las bases de `smoke` y `production` se separan en los esquemas `rep_academy_smoke` y `rep_academy`.
 
 - Build: `python -m pip install -r academy/requirements.txt`.
 - Start: `python -m uvicorn academy.app:app --host 0.0.0.0 --port "$PORT" --workers 1`.
 - Health check: `/healthz`.
-- Entorno: `REP_ACADEMY_MODE=production` y `REP_ACADEMY_ORIGIN` con el origen HTTPS del servicio.
-- Persistencia: monta un disco persistente y configura `REP_ACADEMY_DB` con una ruta absoluta en el volumen. Usa una sola instancia y configura copias de seguridad coherentes con SQLite y su registro WAL. Prueba la restauración antes de abrir el ingreso de datos reales.
-- Administración: define `REP_ACADEMY_ADMIN` y `REP_ACADEMY_ADMIN_SECRET` en la configuración segura del servicio.
-- Correo: configura `REP_ACADEMY_SMTP_HOST`, `REP_ACADEMY_SMTP_FROM`, `REP_ACADEMY_SMTP_PORT` si difiere de 465 y, cuando el proveedor lo exija, `REP_ACADEMY_SMTP_USER` y `REP_ACADEMY_SMTP_SECRET`. Verifica que el plan permita la salida al proveedor. Prueba la recepción con un buzón autorizado.
-- La autorización de Classroom y la emisión de certificados son tareas institucionales verificadas por operadores. El panel registra evidencia y estado. El formulario recoge comprobantes de transferencias manuales.
+- Variables: `REP_ACADEMY_DATABASE_URL` con el DSN PostgreSQL de Neon y TLS, `REP_ACADEMY_PUBLIC_ORIGIN=https://rep-plataforma.onrender.com`, `REP_ACADEMY_ADMIN` y una clave aleatoria de al menos 32 caracteres en `REP_ACADEMY_ADMIN_SECRET`.
+- `REP_ACADEMY_MODE=smoke` mantiene el correo en la cola simulada y admite solo correos `.test`. Para la apertura real, configura Apps Script y cambia a `production`. El esquema de producción se inicializa en el arranque.
+- El acceso administrativo usa la URL del servicio web. El formulario y el seguimiento hacen llamadas desde la URL estática pública autorizada por CORS.
+
+### Autorizar el correo de REP
+
+1. En la cuenta institucional, crea un proyecto en [Google Apps Script](https://script.google.com/) y copia `apps-script/Code.gs` y el manifiesto `apps-script/appsscript.json`.
+2. En **Configuración del proyecto → Propiedades del script**, guarda una clave aleatoria de al menos 32 caracteres con el nombre `REP_ACADEMY_MAIL_SECRET`. Guarda la misma clave como variable secreta en Render.
+3. Despliega como **Aplicación web**, ejecutada por la cuenta institucional, con acceso **Cualquiera**. La aplicación autentica cada solicitud con una firma HMAC y un límite de antigüedad. Autoriza únicamente el permiso de envío `script.send_mail`.
+4. En Render, guarda el URL terminado en `/exec` en `REP_ACADEMY_MAIL_URL`. Verifica recepción en un buzón institucional autorizado con un alias de prueba. No introduzcas enlaces de seguimiento ni claves en tickets o registros.
+
+La autorización de Classroom y la emisión de certificados siguen siendo tareas institucionales verificadas por operadores. Los pagos continúan por transferencia manual, sin pasarela automática.

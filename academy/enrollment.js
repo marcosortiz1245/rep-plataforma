@@ -1,7 +1,10 @@
 const byId = id => document.getElementById(id);
-const program = new URLSearchParams(location.search).get('programa');
+const params = new URLSearchParams(location.search);
+const program = params.get('programa');
+const apiBase = location.hostname === 'rep-plataforma.onrender.com'
+  ? document.querySelector('meta[name="rep-academy-api"]').content : '';
 const token = location.hash.slice(1);
-const tracking = location.pathname.endsWith('/seguimiento');
+const tracking = location.pathname.endsWith('/seguimiento') || params.get('seguimiento') === '1';
 const currency = new Intl.NumberFormat('es-EC', {style:'currency', currency:'USD'});
 const usd = cents => currency.format(cents/100);
 const states = {
@@ -25,7 +28,7 @@ async function api(path, input={}) {
   const headers = {'X-REP-Academy':'1'};
   if (tracking) headers.Authorization = 'Bearer '+token;
   if (typeof input.body === 'string') headers['Content-Type']='application/json';
-  const r = await fetch('/api/academy/'+path, {...input, headers});
+  const r = await fetch(apiBase+'/api/academy/'+path, {...input, headers});
   const data = await r.json().catch(()=>({}));
   if (!r.ok) throw new Error(typeof data.detail==='string'?data.detail:'Revisa los datos e inténtalo de nuevo.');
   return data;

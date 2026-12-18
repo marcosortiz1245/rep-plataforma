@@ -1,32 +1,25 @@
 services:
   - type: web
-    name: rep-academy
+    name: rep-academy-api
     runtime: python
     branch: main
-    plan: starter
+    plan: free
     region: oregon
-    numInstances: 1
     buildCommand: python -m pip install -r academy/requirements.txt
     startCommand: python -m uvicorn academy.app:app --host 0.0.0.0 --port "$PORT" --workers 1
     healthCheckPath: /healthz
-    disk:
-      name: academy-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: REP_ACADEMY_MODE
         value: production
-      - key: REP_ACADEMY_DB
-        value: /var/data/academy.sqlite
+      - key: REP_ACADEMY_PUBLIC_ORIGIN
+        value: https://rep-plataforma.onrender.com
+      - key: REP_ACADEMY_DATABASE_URL
+        sync: false
       - key: REP_ACADEMY_ADMIN
         sync: false
       - key: REP_ACADEMY_ADMIN_SECRET
         generateValue: true
-      - key: REP_ACADEMY_SMTP_HOST
+      - key: REP_ACADEMY_MAIL_URL
         sync: false
-      - key: REP_ACADEMY_SMTP_FROM
-        sync: false
-      - key: REP_ACADEMY_SMTP_USER
-        sync: false
-      - key: REP_ACADEMY_SMTP_SECRET
+      - key: REP_ACADEMY_MAIL_SECRET
         sync: false
