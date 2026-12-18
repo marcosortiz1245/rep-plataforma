@@ -106,6 +106,10 @@ async function initialize(){
       byId('prices').hidden=false;
       byId('prices').textContent='General '+usd(data.general)+(data.member!==null?' · Miembros '+usd(data.member):'');
     }
+    if(data.general===null&&data.terms){
+      byId('prices').hidden=false;
+      byId('prices').textContent=data.terms;
+    }
     if(data.preview) message('Entorno de prueba. Usa datos ficticios y un correo terminado en .test.');
     byId('register').hidden=false;
   }catch(error){message(error.message,true);}

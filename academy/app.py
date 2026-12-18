@@ -356,7 +356,8 @@ def offer(key: str):
         if not enrollment_open(item):
             fail(404, "Este formulario no está habilitado.")
         return {"title": item["title"], "modalities": modalities(item), "preview": PREVIEW,
-                "general": item.get("generalPrice"), "member": item.get("preferredPrice")}
+                "general": item.get("generalPrice"), "member": item.get("preferredPrice"),
+                "terms": item.get("value", "")}
 
 
 def modalities(item):
