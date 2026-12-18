@@ -28,7 +28,7 @@ HERE = Path(__file__).parent
 ROOT = HERE.parent
 MODE = os.getenv("REP_ACADEMY_MODE", "preview")
 PREVIEW = MODE == "preview"
-ORIGIN = os.getenv("REP_ACADEMY_ORIGIN", "").rstrip("/")
+ORIGIN = (os.getenv("REP_ACADEMY_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL", "")).rstrip("/")
 DB = Path(os.getenv("REP_ACADEMY_DB", str(HERE / "preview.sqlite")))
 ADMIN = os.getenv("REP_ACADEMY_ADMIN", "")
 ADMIN_SECRET = os.getenv("REP_ACADEMY_ADMIN_SECRET", "")
