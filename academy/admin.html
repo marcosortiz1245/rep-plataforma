@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Administración de REP Academy</title>
+<link rel="icon" href="/academy/favicon.webp">
+<link rel="stylesheet" href="/academy/academy.css">
+<script defer src="/academy/admin.js"></script>
+</head><body>
+<header><strong>REP Academy</strong><a href="/#academy">Ver catálogo</a></header>
+<main>
+<h1>Administración de Academy</h1>
+<p id="status" class="notice" role="status" hidden></p>
+<details>
+<summary>Capacitaciones, tarifas y disponibilidad</summary>
+<div class="actions">
+<label>Capacitación<select id="products"></select></label>
+</div>
+<form id="product">
+<div class="fields">
+<label>Identificador<input name="id" required pattern="[a-z0-9][a-z0-9-]{0,63}" maxlength="64"></label>
+<label>Título<input name="title" required maxlength="180"></label>
+<label>Sección<select name="group"><option value="events">Eventos y programas</option><option value="courses">Cursos grabados</option></select></label>
+<label>Tipo<input name="kind" required maxlength="50"></label>
+<label>Modalidad<input name="modality" maxlength="80"></label>
+<label>Opciones de inscripción, una por línea<textarea name="options" maxlength="1100"></textarea></label>
+<label>Fecha de inicio<input name="date" type="date"></label>
+<label>Último día para inscribir a esta edición<input name="endDate" type="date"></label>
+<label>Fechas anunciadas<input name="dates" maxlength="150"></label>
+<label>Horario<input name="schedule" maxlength="150"></label>
+<label>Duración<input name="duration" maxlength="100"></label>
+<label>Horas académicas<input name="academicHours" maxlength="100"></label>
+<label>Docentes<input name="teachers" maxlength="600"></label>
+<label>Precio general USD<input name="generalPrice" type="number" min="0" step=".01" max="100000"></label>
+<label>Precio preferencial USD<input name="preferredPrice" type="number" min="0" step=".01" max="100000"></label>
+<label>Promoción anunciada<input name="promotion" maxlength="180"></label>
+<label>Certificación y requisitos<input name="certificateValue" maxlength="180"></label>
+<label>Formulario público verificado<input name="registrationUrl" type="url" maxlength="400"></label>
+<label>Video público de YouTube<input name="video" type="url" maxlength="400"></label>
+<label>Aula privada de Classroom<input name="classroom" type="url" maxlength="400"></label>
+<label>Flyer o fotografía pública (máx. 3 MB)<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>
+</div>
+<label>Descripción<textarea name="description" required maxlength="1200"></textarea></label>
+<label>Programa<textarea name="program" maxlength="2800"></textarea></label>
+<div class="fields">
+<label><input name="active" type="checkbox">Visible en el catálogo</label>
+<label><input name="accepting" type="checkbox">Recibe inscripciones</label>
+<label><input name="recordingsAvailable" type="checkbox">Grabaciones disponibles</label>
+</div>
+<button>Guardar capacitación</button>
+</form>
+</details>
+<section class="panel">
+<h2>Inscripciones y matrículas</h2>
+<p>Se muestran hasta 200 resultados. Selecciona una solicitud para revisar el pago, el aula, la certificación y los correos.</p>
+<form id="search"><label>Buscar por capacitación, nombre, correo o referencia<input name="q" type="search" maxlength="120"></label><button>Buscar</button></form>
+<div class="scroller"><table><thead><tr><th>Capacitación</th><th>Participante</th><th>Estado</th><th>Valor revisado</th><th>Abonos verificados</th><th></th></tr></thead><tbody id="registrations"></tbody></table></div>
+</section>
+<section id="review" class="panel" hidden>
+<h2 id="review-title">Revisión de solicitud</h2>
+<p id="review-state"></p>
+<form id="decision">
+<div class="fields">
+<label>Acción<select name="action">
+<option value="quote">Aprobar cupo e indicar importe</option>
+<option value="enroll">Confirmar matrícula y poner en cola la bienvenida</option>
+<option value="access">Registrar autorización e invitación al aula</option>
+<option value="complete">Confirmar requisitos académicos</option>
+<option value="certificate">Registrar referencia de certificado emitido</option>
+<option value="cancel">Cancelar solicitud sin abonos confirmados</option>
+</select></label>
+<label>Importe total (USD, 0 si es gratuito)<input name="amount" type="number" min="0" step=".01" max="100000"></label>
+</div>
+<label>Instrucciones de pago para el seguimiento privado<textarea name="instructions" maxlength="1200"></textarea></label>
+<label><input name="member" type="checkbox">Membresía vigente verificada</label>
+<label>Evidencia de la acción o referencia del certificado<input name="evidence" maxlength="300"></label>
+<button>Registrar decisión</button>
+</form>
+<h3>Comprobantes</h3><div id="receipts"></div>
+<h3>Correos</h3><ul id="mail"></ul>
+<h3>Historial</h3><ul id="audit"></ul>
+</section>
+<section class="panel">
+<h2>Ventas y conversión</h2>
+<p>Importes conciliados y conversión de solicitudes centralizadas a matrícula. Los formularios externos se gestionan en su sistema de origen.</p>
+<div class="scroller"><table><thead><tr><th>Capacitación</th><th>Solicitudes</th><th>Matrículas</th><th>Conversión</th><th>Abonos verificados</th></tr></thead><tbody id="report"></tbody></table></div>
+</section>
+</main></body></html>

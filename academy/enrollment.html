@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inscripción y seguimiento | REP Academy</title>
+<link rel="icon" href="/academy/favicon.webp">
+<link rel="stylesheet" href="/academy/academy.css">
+<script defer src="/academy/enrollment.js"></script>
+</head><body>
+<header><strong>REP Academy</strong><a href="/#academy">Ver catálogo</a></header>
+<main class="narrow">
+<h1 id="title">Inscripción y seguimiento</h1>
+<p id="message" role="status" class="notice" hidden></p>
+<form id="register" class="panel" hidden>
+<p id="prices" hidden></p>
+<label>Nombres y apellidos <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>
+<label>Correo para seguimiento y acceso <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<div class="fields">
+<label>Modalidad <select name="modality" required></select></label>
+<label>Tarifa solicitada <select name="tariff"><option value="general">General · acceso individual</option><option value="member">Preferencial · membresía REP vigente</option></select></label>
+</div>
+<label><input type="checkbox" name="privacy" required><span>Autorizo el uso de mis datos para gestionar esta inscripción. <a href="/#privacidad" target="_blank" rel="noopener">Aviso de privacidad de REP</a>.</span></label>
+<p>REP revisará el cupo, la tarifa y las condiciones de acceso antes de confirmar tu matrícula. Si corresponde pagar, recibirás las instrucciones después de la revisión.</p>
+<button>Enviar solicitud</button>
+</form>
+<div id="tracking" class="panel" hidden>
+<p id="state"></p>
+<p id="balance"></p>
+<p id="instructions" class="preserve"></p>
+<div class="actions">
+<button id="verify" type="button" hidden>Verificar mi correo</button>
+<a class="button" id="classroom" target="_blank" rel="noopener noreferrer" hidden>Abrir aula autorizada</a>
+</div>
+<p id="certificate" hidden></p>
+<ul id="receipts" hidden></ul>
+</div>
+<form id="receipt" class="panel" hidden>
+<h2>Registrar comprobante</h2>
+<label>Referencia de la transferencia<input name="reference" required minlength="4" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9-]{3,63}"></label>
+<label>Importe pagado (USD)<input name="amount" type="number" required min=".01" max="100000" step=".01"></label>
+<label>Comprobante JPEG, PNG o WebP, hasta 3 MB <input name="file" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+<p>Oculta los datos bancarios ajenos a la transferencia. REP conciliará el abono antes de confirmar la matrícula.</p>
+<button>Registrar comprobante</button>
+</form>
+</main></body></html>
