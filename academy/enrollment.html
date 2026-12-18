@@ -74,8 +74,9 @@
 <label>Correo para seguimiento y acceso <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
 <div class="fields">
 <label>Modalidad <select name="modality" required></select></label>
-<label>Tarifa solicitada <select name="tariff"><option value="general">General · acceso individual</option><option value="member">Preferencial · membresía REP vigente</option></select></label>
+<label id="tariff-label">Tarifa solicitada <select name="tariff"><option value="general">General · acceso individual</option><option value="member">Preferencial · membresía REP vigente</option></select></label>
 </div>
+<label id="package-label" hidden><input type="checkbox" name="package_consent" disabled><span>Solicito el paquete académico opcional de USD 5. La asistencia en vivo es gratuita y no requiere esta compra.</span></label>
 <label><input type="checkbox" name="privacy" required><span>Autorizo el uso de mis datos para gestionar esta inscripción. <a href="/#privacidad" target="_blank" rel="noopener">Aviso de privacidad de REP</a>.</span></label>
 <button>Enviar solicitud</button>
 </form>

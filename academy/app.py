@@ -235,7 +235,17 @@ class Input(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
 
+FORENSES = "forenses-2026"
+FREE = "Asistencia gratuita"
+PACKAGE = "Paquete académico opcional"
+
+
+def free_live(row):
+    return row["product"] == FORENSES and row["modality"] == FREE
+
+
 class Registration(Input):
+    package_consent: bool = Field(default=False, strict=True)
     product: str = Field(max_length=64)
     name: str = Field(min_length=3, max_length=100)
     email: str = Field(max_length=254)
@@ -401,7 +411,7 @@ def monthly_periods(db, record):
 
 
 def payment_open(record):
-    return bool(record["verified"]) and (
+    return not free_live(record) and bool(record["verified"]) and (
         record["state"] == "quoted"
         or (is_monthly(record) and record["state"] in {"enrolled", "access"})
     )
@@ -718,6 +728,11 @@ def register(form: Registration, request: Request, tasks: BackgroundTasks):
         item = product(db, form.product)
         if not can_register(form.product, item) or form.modality not in modalities(item):
             fail(422, "La capacitación o modalidad seleccionada ya no está habilitada.")
+        if form.product == FORENSES:
+            if form.modality not in (FREE, PACKAGE) or form.package_consent != (form.modality == PACKAGE):
+                fail(422, "Confirma por separado el paquete opcional o elige asistencia gratuita.")
+            if form.modality == FREE and form.tariff != "general":
+                fail(422, "La asistencia gratuita no requiere membresía.")
         existing = db.execute("SELECT id,verified FROM registrations WHERE product=? AND email=?", (form.product, email)).fetchone()
         if existing:
             if profile and not existing["verified"]:
@@ -730,6 +745,8 @@ def register(form: Registration, request: Request, tasks: BackgroundTasks):
              form.modality, form.tariff, sha256(token.encode()).hexdigest(), int(bool(profile))),
         )
         audit(db, record, "participant", "received")
+        if form.product == FORENSES and form.package_consent:
+            audit(db, record, "participant", "package_requested")
         if profile:
             audit(db, record, "participant", "profile_verified")
             return {"preview": PREVIEW, "tracking": f"/academy/seguimiento?solicitud={record}"}
@@ -977,6 +994,11 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
         if not row:
             fail(404, "Solicitud no encontrada.")
         item = product(db, row["product"])
+        if free_live(row):
+            if form.action == "quote" and (form.amount != 0 or form.instructions):
+                fail(422, "La asistencia gratuita no admite importes ni instrucciones de pago.")
+            if form.action in {"access", "certificate"}:
+                fail(409, "Gestiona el directo gratuito por separado del aula y certificado del paquete.")
         match form.action:
             case "quote" if row["state"] == "received" and row["verified"] and item and item["active"]:
                 amount = cents(form.amount)
@@ -987,7 +1009,7 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
                 if row["tariff"] == "member" and not form.membership_verified:
                     fail(409, "Verifica la membresía antes de aplicar la tarifa preferencial.")
                 advertised = item.get("preferredPrice" if row["tariff"] == "member" else "generalPrice")
-                if advertised is not None and amount != advertised and not form.evidence:
+                if not free_live(row) and advertised is not None and amount != advertised and not form.evidence:
                     fail(422, "Documenta la autorización de la diferencia de precio.")
                 approve_periods(db, row, item, form.periods)
                 db.execute("UPDATE registrations SET amount=?,instructions=?,member_verified=? WHERE id=?",

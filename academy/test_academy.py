@@ -108,6 +108,40 @@ class AcademyTest(unittest.TestCase):
         return self.client.post(PREFIX+"receipt", headers=headers, data={"reference": ref, "amount": str(amount)},
                                 files={"file": ("comprobante.png", image(color), "image/png")})
 
+    def test_forenses_free_live_is_not_a_purchase(self):
+        clock = self.enterContext(patch.object(academy, "datetime", wraps=datetime))
+        clock.now.return_value = datetime(2026, 12, 18, tzinfo=ZoneInfo("America/Guayaquil"))
+        person = {"name":"Asistente de prueba", "email":"directo@example.test", "privacy":True,
+                  "product":"forenses-2026", "tariff":"general", "modality":"Asistencia gratuita"}
+
+        def submit(**changes):
+            return self.client.post(PREFIX+"registrations", headers=HEADERS, json={**person, **changes})
+
+        optional = {"modality":"Paquete académico opcional"}
+        self.assertEqual(submit(**optional).status_code, 422)
+        self.assertEqual(submit(package_consent=True).status_code, 422)
+        self.assertEqual(submit(tariff="member").status_code, 422)
+        saved = submit()
+        self.assertEqual(saved.status_code, 202, saved.text)
+        token = saved.json()["tracking"].split("#")[1]
+        headers = {**HEADERS, "Authorization":"Bearer "+token}
+        self.client.post(PREFIX+"verification", headers=headers).raise_for_status()
+        def status():
+            return self.client.get(PREFIX+"registration", headers=headers).json()
+        path = "/registration/"+status()["id"]
+        def review(action, **changes):
+            return self.admin(path, "POST", json={"action":action, "evidence":"Ensayo", **changes})
+        self.assertIsNone(submit(**optional, package_consent=True).json()["tracking"])
+        self.assertEqual(review("quote", amount=5, instructions="Prueba").status_code, 422)
+        self.assertEqual(review("quote", amount=0, instructions="Prueba").status_code, 422)
+        self.assertEqual(review("quote", amount=0).status_code, 200)
+        self.assertFalse(status()["can_upload"])
+        self.assertEqual(review("enroll").status_code, 200)
+        self.assertEqual(review("access").status_code, 409)
+        self.assertEqual(review("complete").status_code, 200)
+        self.assertEqual(review("certificate").status_code, 409)
+        self.assertEqual(submit(**optional, package_consent=True, email="otro@example.test").status_code, 202)
+
     def test_purchase_and_authorized_fulfillment(self):
         self.assertEqual(self.client.get("/academy/admin").status_code, 401)
         self.assertEqual(self.client.get(PREFIX+"admin").status_code, 401)

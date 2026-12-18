@@ -94,6 +94,7 @@ function submit(form, handler) {
 
 submit(byId('register'),async form=>{
   const body={...Object.fromEntries(form),product:program,privacy:form.has('privacy')};
+  if(program==='forenses-2026') body.package_consent=form.has('package_consent');
   const result=await api('registrations',{method:'POST',body:JSON.stringify(body)});
   byId('register').reset();
   byId('register').hidden=true;
@@ -271,6 +272,24 @@ async function initialize(){
     }
     for(const option of data.modalities) byId('register').elements.modality.add(new Option(option));
     if(data.preview) message('Entorno de prueba. Usa datos ficticios y un correo terminado en .test.');
+    if(program==='forenses-2026'){
+      const {modality,tariff,package_consent:consent}=byId('register').elements;
+      modality.value='Asistencia gratuita';
+      function updateChoice(){
+        const optional=modality.value==='Paquete académico opcional';
+        consent.checked=false;
+        consent.required=optional;
+        consent.disabled=!optional;
+        byId('package-label').hidden=!optional;
+        byId('tariff-label').hidden=!optional;
+        tariff.value='general';
+        byId('conditions').querySelector('ol').hidden=!optional;
+        byId('program-terms').hidden=false;
+        byId('program-terms').textContent=optional?'El paquete incluye materiales, grabaciones y certificación según requisitos.':'Solicita tu cupo gratuito. REP confirmará el acceso al directo. No debes pagar ni presentar comprobante.';
+      }
+      modality.addEventListener('change',updateChoice);
+      updateChoice();
+    }
     byId('register').hidden=false;
   }catch(error){message(error.message,true);}
 }
