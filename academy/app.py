@@ -251,8 +251,12 @@ class Profile(Input):
     password: SecretStr = Field(min_length=12, max_length=128)
 
 
-class ProfileActivation(Input):
+class ProfileToken(Input):
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class ProfileActivation(ProfileToken):
+    password: SecretStr = Field(min_length=12, max_length=128)
 
 
 class ProfileLogin(Input):
@@ -264,7 +268,7 @@ class ProfileResetRequest(Input):
     email: str = Field(max_length=254)
 
 
-class ProfileReset(ProfileActivation):
+class ProfileReset(ProfileToken):
     password: SecretStr = Field(min_length=12, max_length=128)
 
 
@@ -586,14 +590,24 @@ def create_profile(form: Profile, request: Request, tasks: BackgroundTasks):
 def activate_profile(form: ProfileActivation, request: Request, response: Response):
     require_profiles()
     limit(request, "profile_activation", 30)
+    supplied = profile_token_hash(form.token)
+    with database() as db:
+        credentials = db.execute(
+            """SELECT c.password_hash FROM profile_credentials c JOIN profiles p ON p.email=c.email
+               WHERE p.activation_hash=? AND p.activation_expires>?""", (supplied, int(time.time())),
+        ).fetchone()
+    encoded = credentials["password_hash"] if credentials else None
+    if not passwords.password_matches(form.password.get_secret_value(), encoded):
+        fail(401, "Revisa la contraseña y la vigencia del enlace de activación.")
     token = secrets.token_urlsafe(32)
     now = int(time.time())
     duration = 7 * 86400
     with database(True) as db:
         result = db.execute(
             """UPDATE profiles SET activation_hash=NULL,recovery_hash=NULL,session_hash=?,session_expires=?
-               WHERE activation_hash=? AND activation_expires>?""",
-            (profile_token_hash(token), now + duration, profile_token_hash(form.token), now),
+               WHERE activation_hash=? AND activation_expires>?
+                 AND EXISTS (SELECT 1 FROM profile_credentials c WHERE c.email=profiles.email AND c.password_hash=?)""",
+            (profile_token_hash(token), now + duration, supplied, now, encoded),
         )
         if not result.rowcount:
             fail(401, "El enlace privado no es válido o la activación ya se usó.")

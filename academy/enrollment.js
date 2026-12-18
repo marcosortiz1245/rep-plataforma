@@ -135,6 +135,15 @@ submit(byId('profile-login'),async form=>{
   await showProfile();
 });
 
+submit(byId('profile-activate'),async form=>{
+  const body={token:location.hash.slice(1),password:form.get('password')};
+  await api('profile/activation',{method:'POST',body:JSON.stringify(body)});
+  history.replaceState(null,'',location.pathname+location.search);
+  byId('profile-activate').reset();
+  message('Correo verificado y perfil activo.');
+  await showProfile();
+});
+
 submit(byId('profile-reset'),async form=>{
   const result=await api('profile/reset',{method:'POST',body:JSON.stringify(Object.fromEntries(form))});
   byId('profile-reset').reset();
@@ -172,17 +181,13 @@ async function showProfile(){
   byId('title').textContent='Mi perfil REP';
   const profileToken=location.hash.slice(1);
   const resetting=Boolean(profileToken)&&new URLSearchParams(location.search).get('recuperar')==='1';
-  if (profileToken&&!resetting) {
-    await api('profile/activation',{method:'POST',body:JSON.stringify({token:profileToken})});
-    history.replaceState(null,'',location.pathname+location.search);
-    message('Correo verificado y perfil activo.');
-  }
   const data=await api('profile');
   byId('profile-area').hidden=false;
+  byId('profile-activate').hidden=!profileToken||resetting;
   byId('profile-reset-complete').hidden=!resetting;
-  for(const id of ['profile-create','profile-login','profile-reset']) byId(id).hidden=Boolean(data.profile)||resetting;
-  byId('profile-summary').hidden=!data.profile||resetting;
-  if(!data.profile||resetting)return;
+  for(const id of ['profile-create','profile-login','profile-reset']) byId(id).hidden=Boolean(data.profile)||Boolean(profileToken);
+  byId('profile-summary').hidden=!data.profile||Boolean(profileToken);
+  if(!data.profile||profileToken)return;
   byId('profile-name').textContent=data.profile.name+' · '+data.profile.email;
   byId('profile-update').elements.name.value=data.profile.name;
   const list=byId('profile-registrations');

@@ -17,7 +17,7 @@ python -m uvicorn academy.app:app --host 127.0.0.1 --port 3000
 
 ### Piloto de EHEP y Esquemas
 
-Arranca Academy con `REP_ACADEMY_MODE=preview`, `REP_ACADEMY_QA_PILOT=1` y una base SQLite nueva mediante `REP_ACADEMY_DB`. Usa datos ficticios. En `/academy/perfil`, crea y activa un perfil con un correo `.test`. Después podrás iniciar sesión con tu contraseña, actualizar tu nombre y gestionar tus solicitudes. El piloto muestra los enlaces de activación y recuperación en el navegador y registra el correo simulado en la base de prueba.
+Arranca Academy con `REP_ACADEMY_MODE=preview`, `REP_ACADEMY_QA_PILOT=1` y una base SQLite nueva mediante `REP_ACADEMY_DB`. Usa datos ficticios. En `/academy/perfil`, crea un perfil con un correo `.test`. Actívalo desde el enlace y confirma la contraseña elegida durante el registro. Después podrás iniciar sesión, actualizar tu nombre y gestionar tus solicitudes. El piloto muestra los enlaces de activación y recuperación en el navegador y registra el correo simulado en la base de prueba.
 
 Para repetir las integraciones contra PostgreSQL, define `REP_ACADEMY_TEST_DSN` hacia una instancia desechable. Instala `psycopg[binary]` y ejecuta la misma suite. Ejecuta `node --test academy/apps-script/Code.test.cjs` para probar HMAC, cuotas y reintentos sin Google Workspace.
 

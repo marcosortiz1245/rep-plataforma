@@ -22,6 +22,10 @@
 <label><input type="checkbox" name="privacy" required><span>Acepto que REP use mis datos para gestionar el perfil y las inscripciones.</span></label>
 <button>Crear perfil</button>
 </form>
+<form id="profile-activate" hidden>
+<label>Contraseña que elegiste al crear el perfil <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"></label>
+<button>Confirmar y activar perfil</button>
+</form>
 <form id="profile-login" hidden>
 <h3>Iniciar sesión</h3>
 <label>Correo del perfil <input name="email" type="email" required maxlength="254" autocomplete="username"></label>

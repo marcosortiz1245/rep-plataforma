@@ -226,9 +226,14 @@ class AcademyTest(unittest.TestCase):
         created = self.client.post(PREFIX+"profile", headers=HEADERS, json={**person, "password": password})
         activation = created.json()["activation"]
         self.assertTrue(activation)
-        activated = self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": activation})
+        activation_path = PREFIX+"profile/activation"
+        self.assertEqual(self.client.post(activation_path, headers=HEADERS, json={"token": activation}).status_code, 422)
+        self.assertEqual(self.client.post(activation_path, headers=HEADERS,
+                                         json={"token": activation, "password": new_password}).status_code, 401)
+        proof = {"token": activation, "password": password}
+        activated = self.client.post(activation_path, headers=HEADERS, json=proof)
         self.assertTrue(activated.json()["active"])
-        self.assertEqual(self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": activation}).status_code, 401)
+        self.assertEqual(self.client.post(activation_path, headers=HEADERS, json=proof).status_code, 401)
         self.assertEqual(self.client.post(PREFIX+"registrations", headers=HEADERS, json={**ehep, "email": "otra@example.test"}).status_code, 401)
         self.admin("/product/ehep", "PUT", json={
             "group":"events", "title":"REP EHEP Academy", "kind":"Preparación", "description":"Piloto ficticio",
