@@ -1,0 +1,23 @@
+# Conciliación comercial y de formularios
+
+Corte de comprobación: 18 de diciembre de 2026. Se consultó la rama del PR #5, el sitio público en Render, los formularios facilitados y búsquedas acotadas en Drive y correo institucional. La apertura se comprobó por lectura, sin enviar respuestas reales.
+
+| Capacitación | Hallazgo |
+| --- | --- |
+| Conducta Suicida | [Formulario anunciado](https://forms.gle/8zuaZXNtex5niYML8) devolvió HTTP 401 sin sesión. Se conservaron la participación gratuita en vivo y los importes académicos de referencia de la ficha institucional. |
+| Ciencias Forenses | [Formulario anunciado](https://forms.gle/emmKD4YuhMTt9p8B6) devolvió HTTP 401. La [hoja institucional de respuestas](https://docs.google.com/spreadsheets/d/1qhOlZuHtsjqycG97Mh5QdYPJU8FOf-_minZ3BtWEcro/edit) identifica la edición. La ficha conserva agenda, ponentes y asistencia gratuita. El paquete opcional de USD 5 procede de la ficha previa y requiere confirmar sus condiciones vigentes. |
+| Terapia de Esquemas | [Inscripción](https://forms.gle/uSCriR43MmizmHNX8) y [comprobante](https://forms.gle/3JVVZrgSDTrhNeiu6) devolvieron HTTP 401. El [correo institucional de diciembre](https://mail.google.com/mail/u/?authuser=red.ecuatoriana.psicologia%40gmail.com#all/1a23ca1445ba18bc) confirma USD 15 general y USD 10 para miembros por mes e identifica el enlace de comprobantes. La clase individual se conserva como tarifa anunciada en la ficha previa. |
+| Diplomado DECE 2027 | Los enlaces de [equipos institucionales](https://forms.gle/yi4CNWgJXrL74beA6) y [comprobantes](https://forms.gle/bwD4A2SngJuw9JHT8) devolvieron HTTP 401. El portal de origen distingue USD 5 de matrícula y USD 30 de certificación. El seguimiento central admite varios abonos conciliados para una sola solicitud. |
+| Congreso de Terapia de Parejas | La agenda previa identifica la edición de enero. Quedan pendientes formulario público, tarifa y requisitos. |
+| Diplomado DECE 2026–2027 | El [formulario original](https://forms.gle/C9GhXErK4WTsCrrp6) respondió HTTP 200 y coincide con la edición. Su texto fija el cierre al 20 de noviembre de 2026 y difiere del calendario de la ficha. Vigencia y cronograma requieren conciliación con coordinación académica. |
+| Neuropsicología basada en evidencia | Localizado el [control institucional del diplomado](https://docs.google.com/spreadsheets/d/1e1wRaUaNag0KPr53vmT4wCPqBDKeQJMRUMH6bSI7QP0/edit). Falta corroborar tarifa, fecha y acceso de la modalidad grabada. |
+| Terapia Cognitivo-Conductual | La edición original consta en el catálogo previo. Pendientes formulario actual, disponibilidad y tarifa grabada. |
+| Enfoques y Modelos Psicoterapéuticos | [Formulario previo](https://forms.gle/9ej7DyGjqVEZMtVp9) devolvió HTTP 401. Se muestra el paquete anunciado de USD 15 general y USD 10 miembros como referencia sujeta a vigencia. |
+| Digitalización de Instrumentos Psicológicos | El [correo de convocatoria](https://mail.google.com/mail/u/?authuser=red.ecuatoriana.psicologia%40gmail.com#all/1a09311acfe21944) identifica el [formulario previo](https://forms.gle/FY5dsppCgUTSQZeQ8). El [correo de inicio de clases](https://mail.google.com/mail/u/?authuser=red.ecuatoriana.psicologia%40gmail.com#all/1a0a21a8ac8bcadf) enlaza otro [formulario histórico](https://forms.gle/8E3U38VLNapBieAW8). Ambos devolvieron HTTP 401. |
+| Formación ABA | Edición histórica identificada en la ficha previa. Pendientes formulario y acceso grabado. |
+| Prevención del Suicidio | Ficha histórica con temario identificado previamente. Pendientes disponibilidad, carga asincrónica y formulario. |
+| Congreso Internacional de Neuropsicología Aplicada | Localizada la [hoja de respuestas de la edición original](https://docs.google.com/spreadsheets/d/1iTG6AFR-S6xWyt1mNcoI7RPrOeffZ6nh-BOREXMX0q0/edit). Pendientes grabaciones, tarifa y formulario vigente. |
+| Formación ADOS-2 y ADI-R | [Formulario de la edición anterior](https://forms.gle/m7XAvtn1gkXcyBR77) devolvió HTTP 401. USD 30 general y USD 20 miembros corresponden al anuncio posterior al evento. Disponibilidad y vigencia quedan por confirmar. |
+| REP EHEP Academy | Se incorporó al catálogo. El [formulario enlazado previamente](https://forms.gle/HAb1Ubo1CuzFcvqQA) devolvió HTTP 401. USD 30 es el importe de referencia publicado previamente, sujeto a confirmación. |
+
+Una ficha visible puede admitir solicitudes de revisión por el formulario centralizado. La coordinación valida cupo, tarifa y disponibilidad antes de aprobar el importe. Las fotografías ilustrativas y el temario disponibles en el portal previo se conservaron. Las nuevas imágenes, los videos y los materiales necesitan una fuente autorizada antes de publicarse.

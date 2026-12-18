@@ -1,0 +1,141 @@
+"""Integration tests with temporary storage and simulated transfers."""
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from pathlib import Path
+import os
+import secrets
+from tempfile import TemporaryDirectory
+import unittest
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from academy import app as academy
+
+PREFIX = "/api/academy/"
+HEADERS = {"X-REP-Academy": "1"}
+ADMIN = "coordinacion@example.test"
+
+
+def image(color):
+    output = BytesIO()
+    Image.new("RGB", (24, 24), color).save(output, "PNG")
+    return output.getvalue()
+
+
+class AcademyTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "test.sqlite"
+        self.secret = secrets.token_urlsafe(32)
+        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "ADMIN", "ADMIN_SECRET", "ORIGIN")}
+        academy.DB = self.path
+        academy.PREVIEW = True
+        academy.ADMIN = ADMIN
+        academy.ADMIN_SECRET = self.secret
+        academy.ORIGIN = "http://testserver"
+        academy.limits.clear()
+        self.client = self.enterContext(TestClient(academy.app))
+        self.credentials = ADMIN, self.secret
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        for key, value in self.saved.items():
+            setattr(academy, key, value)
+
+    def admin(self, suffix, method="GET", **kwargs):
+        return self.client.request(method, PREFIX+"admin"+suffix, auth=self.credentials, headers=HEADERS, **kwargs)
+
+    def register(self, email="alumna@example.test", tariff="general"):
+        return self.client.post(PREFIX+"registrations", headers=HEADERS, json={
+            "email": email, "product": "ados-adi", "tariff": tariff, "privacy": True,
+            "name": "Participante Ficticia", "modality": "Acceso asincrónico",
+        })
+
+    def receipt(self, headers, ref, amount, color):
+        return self.client.post(PREFIX+"receipt", headers=headers, data={"reference": ref, "amount": str(amount)},
+                                files={"file": ("comprobante.png", image(color), "image/png")})
+
+    def test_purchase_and_authorized_fulfillment(self):
+        self.assertEqual(self.client.get("/academy/admin").status_code, 401)
+        self.assertEqual(self.client.get(PREFIX+"admin").status_code, 401)
+        self.assertEqual(self.client.get(PREFIX+"admin/receipt/1").status_code, 401)
+        self.assertEqual(self.client.post(PREFIX+"verification", headers={**HEADERS, "Origin":"https://other.example"}).status_code, 403)
+        self.assertEqual(self.register("real@example.com").status_code, 422)
+        self.assertEqual(self.client.get(PREFIX+"offer/ados-adi").status_code, 200)
+        saved = self.register()
+        self.assertEqual(saved.status_code, 202, saved.text)
+        duplicate = self.register("ALUMNA@example.test")
+        self.assertIsNone(duplicate.json()["tracking"])
+        token = saved.json()["tracking"].split("#")[1]
+        headers = {**HEADERS,"Authorization": f"Bearer {token}"}
+        self.assertEqual(self.client.get(PREFIX+"registration").status_code, 401)
+        initial = self.client.get(PREFIX+"registration", headers=headers).json()
+        record = initial["id"]
+        admin_path = f"/registration/{record}"
+        self.assertEqual(initial["state"], "received")
+        self.assertEqual(self.admin(admin_path, "POST", json={"action":"quote","amount":30}).status_code, 409)
+        self.assertEqual(self.client.post(PREFIX+"verification",headers=headers).status_code, 200)
+        quote = self.admin(admin_path, "POST", json={"action":"quote","amount":30,"instructions":"Transferencia ficticia."})
+        self.assertEqual(quote.status_code, 200, quote.text)
+        self.assertEqual(self.receipt(headers, "PRUEBA-1", 5, "red").status_code, 201)
+        self.assertEqual(self.receipt(headers, "PRUEBA-2", 5, "red").status_code, 409)
+        self.assertEqual(self.receipt(headers, "PRUEBA-1", 5, "green").status_code, 409)
+        self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
+        self.assertEqual(self.admin("/receipt/1", "POST", json={
+            "approved":True,"bank_reference":"BANCO-001","amount":5,"evidence":"Abono sintético.",
+        }).status_code, 200)
+        self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
+        self.assertEqual(self.receipt(headers, "PRUEBA-3", 25, "green").status_code, 201)
+        self.assertEqual(self.admin("/receipt/2", "POST", json={
+            "approved":True,"bank_reference":"BANCO-001","amount":25,"evidence":"Abono sintético.",
+        }).status_code, 409)
+        self.assertEqual(self.admin("/receipt/2", "POST", json={
+            "approved":True,"bank_reference":"BANCO-002","amount":25,"evidence":"Abono sintético.",
+        }).status_code, 200)
+        self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 200)
+        self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
+        self.assertEqual(self.admin(admin_path, "POST", json={"action":"access","evidence":"Invitación ficticia"}).status_code, 409)
+        fields = {"group":"courses","title":"Formación ADOS-2 y ADI-R","kind":"Formación","description":"Capacitación de prueba.",
+                  "generalPrice":30,"preferredPrice":20,"classroom":"https://classroom.google.com/c/FICTICIO"}
+        self.assertEqual(self.admin("/product/ados-adi", "PUT", json=fields).status_code, 200)
+        self.assertNotIn("FICTICIO", self.client.get(PREFIX+"catalog").text)
+        self.assertNotIn("FICTICIO", self.client.get(PREFIX+"registration", headers=headers).text)
+        for action in ("access","complete","certificate"):
+            evidence = "CERT-FICTICIO" if action=="certificate" else "Validación académica ficticia"
+            result = self.admin(admin_path, "POST", json={"action":action,"evidence":evidence})
+            self.assertEqual(result.status_code, 200, result.text)
+        status = self.client.get(PREFIX+"registration", headers=headers).json()
+        self.assertEqual(status["paid"], 3000)
+        self.assertEqual(status["state"], "certificate")
+        self.assertEqual(status["certificate"], "CERT-FICTICIO")
+        dashboard = self.admin("").json()
+        self.assertEqual(dashboard["report"][0]["registrations"], 1)
+        self.assertEqual(dashboard["report"][0]["enrolled"], 1)
+        self.assertEqual(dashboard["report"][0]["sales"], 3000)
+        self.assertEqual(len([entry for entry in self.admin(admin_path).json()["mail"] if entry["kind"]=="welcome"]), 1)
+        with TestClient(academy.app) as restarted:
+            self.assertEqual(restarted.get(PREFIX+"registration", headers=headers).json()["state"], "certificate")
+
+    def test_concurrency_and_catalog_controls(self):
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            results = list(workers.map(lambda _: self.register(), range(6)))
+        self.assertTrue(all(result.status_code==202 for result in results))
+        self.assertEqual(sum(bool(result.json()["tracking"]) for result in results),1)
+        item = {"group":"events","title":"Evento ficticio","kind":"Curso","description":"Ficha agregada desde el panel."}
+        saved = self.admin("/product/capacitacion-de-prueba", "PUT", json=item)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.admin("/cover/capacitacion-de-prueba", "PUT", content=image("blue")).status_code, 200)
+        self.assertEqual(self.client.get(PREFIX+"cover/capacitacion-de-prueba").headers["content-type"], "image/jpeg")
+        item.update(registrationUrl="https://forms.gle/FormularioDePrueba")
+        self.assertEqual(self.admin("/product/capacitacion-de-prueba", "PUT", json=item).status_code, 200)
+        self.assertEqual(self.client.get(PREFIX+"offer/capacitacion-de-prueba").status_code, 404)
+        item.update(active=False)
+        self.assertEqual(self.admin("/product/capacitacion-de-prueba", "PUT", json=item).status_code, 200)
+        self.assertEqual(self.client.get(PREFIX+"catalog").json()["changes"], [{"id":"capacitacion-de-prueba","active":False}])
+        self.assertEqual(self.client.get(PREFIX+"cover/capacitacion-de-prueba").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
