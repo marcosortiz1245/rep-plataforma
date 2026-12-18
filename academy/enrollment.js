@@ -250,6 +250,11 @@ async function initialize(){
       byId('program-terms').textContent=data.general===null?data.terms:
         'General '+usd(data.general)+(data.member!==null?' · Miembros '+usd(data.member):'');
     }
+    if(program==='forenses-2026'){
+      byId('conditions').querySelector('ol').hidden=true;
+      byId('program-terms').hidden=false;
+      byId('program-terms').textContent='La asistencia en vivo es gratuita. El paquete académico es opcional y requiere confirmación por separado.';
+    }
     if(data.profile_required){
       if(apiBase){
         location.replace(apiBase+'/academy/inscripcion?programa='+encodeURIComponent(program));
