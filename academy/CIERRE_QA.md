@@ -1,5 +1,7 @@
 # Estado del lanzamiento comercial de REP
 
+[Actualización operativa y decisión de lanzamiento](CONTROL_LANZAMIENTO.md)
+
 Evaluación del 18 de diciembre de 2026. El portal público se comprobó sobre `b05501c`. El piloto de Academy se actualizó a partir de esa base en la [PR 11](https://github.com/marcosortiz1245/rep-plataforma/pull/11). La candidata privada se ensayó en `7442e0e`. Cada repositorio conserva su propio despliegue.
 
 ## Academy
