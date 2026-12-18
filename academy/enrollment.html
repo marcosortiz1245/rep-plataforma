@@ -12,8 +12,64 @@
 <main class="narrow">
 <h1 id="title">Inscripción y seguimiento</h1>
 <p id="message" role="status" class="notice" hidden></p>
+<section id="profile-area" class="panel" hidden>
+<h2>Perfil individual</h2>
+<p id="profile-explanation">Crea tu perfil una vez. Podrás solicitar cupo en distintas formaciones y consultar cada inscripción desde aquí.</p>
+<form id="profile-create" hidden>
+<label>Nombres y apellidos <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>
+<label>Correo electrónico <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<label>Contraseña <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+<label><input type="checkbox" name="privacy" required><span>Acepto que REP use mis datos para gestionar el perfil y las inscripciones.</span></label>
+<button>Crear perfil</button>
+</form>
+<form id="profile-activate" hidden>
+<label>Contraseña que elegiste al crear el perfil <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"></label>
+<button>Confirmar y activar perfil</button>
+</form>
+<form id="profile-login" hidden>
+<h3>Iniciar sesión</h3>
+<label>Correo del perfil <input name="email" type="email" required maxlength="254" autocomplete="username"></label>
+<label>Contraseña del perfil <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"></label>
+<button>Entrar a mi perfil</button>
+</form>
+<form id="profile-reset" hidden>
+<h3>Recuperar contraseña</h3>
+<label>Correo de recuperación <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<button>Solicitar enlace de recuperación</button>
+</form>
+<form id="profile-reset-complete" hidden>
+<h3>Restablecer contraseña</h3>
+<label>Nueva contraseña <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+<button>Guardar nueva contraseña</button>
+</form>
+<div id="profile-summary" hidden>
+<p id="profile-name"></p>
+<form id="profile-update">
+<label>Nombre del perfil <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>
+<button>Actualizar nombre</button>
+</form>
+<h3>Mis inscripciones</h3>
+<ul id="profile-registrations"></ul>
+<div class="actions">
+<a class="button" href="/academy/inscripcion?programa=ehep">Solicitar cupo en EHEP</a>
+<a class="button" href="/academy/inscripcion?programa=esquemas-2026">Solicitar cupo en Esquemas</a>
+<button type="button" id="profile-logout">Cerrar sesión</button>
+</div>
+</div>
+</section>
+<section id="conditions" class="panel" hidden>
+<h2>Condiciones de inscripción</h2>
+<p id="program-terms" hidden></p>
+<p id="scheme-policy" hidden>En la primera inscripción mensual de Esquemas, REP confirma los meses ya cursados y el total que debes cubrir antes de pagar.</p>
+<ol>
+<li id="condition-request">Solicita un cupo con tu correo.</li>
+<li>Espera a que REP confirme el cupo, el importe y las instrucciones.</li>
+<li>Si corresponde, realiza el pago manual y adjunta el comprobante en tu seguimiento privado.</li>
+<li>REP verifica el abono y autoriza el aula en Google Classroom.</li>
+</ol>
+<a id="profile-link" class="button" href="/academy/perfil" hidden>Crear perfil o iniciar sesión</a>
+</section>
 <form id="register" class="panel" hidden>
-<p id="prices" hidden></p>
 <label>Nombres y apellidos <input name="name" required minlength="3" maxlength="100" autocomplete="name"></label>
 <label>Correo para seguimiento y acceso <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
 <div class="fields">
@@ -21,15 +77,16 @@
 <label>Tarifa solicitada <select name="tariff"><option value="general">General · acceso individual</option><option value="member">Preferencial · membresía REP vigente</option></select></label>
 </div>
 <label><input type="checkbox" name="privacy" required><span>Autorizo el uso de mis datos para gestionar esta inscripción. <a href="/#privacidad" target="_blank" rel="noopener">Aviso de privacidad de REP</a>.</span></label>
-<p>REP revisará el cupo, la tarifa y las condiciones de acceso antes de confirmar tu matrícula. Si corresponde pagar, recibirás las instrucciones después de la revisión.</p>
 <button>Enviar solicitud</button>
 </form>
 <div id="tracking" class="panel" hidden>
 <p id="state"></p>
 <p id="balance"></p>
 <p id="instructions" class="preserve"></p>
+<ul id="periods" hidden></ul>
 <div class="actions">
 <button id="verify" type="button" hidden>Verificar mi correo</button>
+<a id="return-profile" class="button" href="/academy/perfil" hidden>Volver a mi perfil</a>
 <a class="button" id="classroom" target="_blank" rel="noopener noreferrer" hidden>Abrir aula autorizada</a>
 </div>
 <p id="certificate" hidden></p>
@@ -37,10 +94,11 @@
 </div>
 <form id="receipt" class="panel" hidden>
 <h2>Registrar comprobante</h2>
+<p id="receipt-periods" hidden></p>
 <label>Referencia de la transferencia<input name="reference" required minlength="4" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9-]{3,63}"></label>
 <label>Importe pagado (USD)<input name="amount" type="number" required min=".01" max="100000" step=".01"></label>
 <label>Comprobante JPEG, PNG o WebP, hasta 3 MB <input name="file" type="file" accept="image/jpeg,image/png,image/webp" required></label>
-<p>Oculta los datos bancarios ajenos a la transferencia. REP conciliará el abono antes de confirmar la matrícula.</p>
+<p>Oculta los datos bancarios ajenos a la transferencia. REP verificará manualmente el abono.</p>
 <button>Registrar comprobante</button>
 </form>
 </main></body></html>

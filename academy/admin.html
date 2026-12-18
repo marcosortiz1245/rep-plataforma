@@ -9,7 +9,7 @@
 <main>
 <h1>Administración de Academy</h1>
 <p id="status" class="notice" role="status" hidden></p>
-<details>
+<details id="catalog-admin" hidden>
 <summary>Capacitaciones, tarifas y disponibilidad</summary>
 <div class="actions">
 <label>Capacitación<select id="products"></select></label>
@@ -44,11 +44,12 @@
 <label><input name="active" type="checkbox">Visible en el catálogo</label>
 <label><input name="accepting" type="checkbox">Recibe inscripciones</label>
 <label><input name="recordingsAvailable" type="checkbox">Grabaciones disponibles</label>
+<label id="commercial-approval" hidden><input name="commercialApproved" type="checkbox">Oferta autorizada para inscripción comercial</label>
 </div>
 <button>Guardar capacitación</button>
 </form>
 </details>
-<section class="panel">
+<section id="registration-admin" class="panel" hidden>
 <h2>Inscripciones y matrículas</h2>
 <p>Se muestran hasta 200 resultados. Selecciona una solicitud para revisar el pago, el aula, la certificación y los correos.</p>
 <form id="search"><label>Buscar por capacitación, nombre, correo o referencia<input name="q" type="search" maxlength="120"></label><button>Buscar</button></form>
@@ -61,6 +62,7 @@
 <div class="fields">
 <label>Acción<select name="action">
 <option value="quote">Aprobar cupo e indicar importe</option>
+<option value="monthly_quote" hidden disabled>Aprobar otra mensualidad de Esquemas</option>
 <option value="enroll">Confirmar matrícula y poner en cola la bienvenida</option>
 <option value="access">Registrar autorización e invitación al aula</option>
 <option value="complete">Confirmar requisitos académicos</option>
@@ -70,17 +72,23 @@
 <label>Importe total (USD, 0 si es gratuito)<input name="amount" type="number" min="0" step=".01" max="100000"></label>
 </div>
 <label>Instrucciones de pago para el seguimiento privado<textarea name="instructions" maxlength="1200"></textarea></label>
+<label id="period-input" hidden>Meses que cubre el importe (AAAA-MM, separados por comas)<input name="periods" placeholder="2026-11, 2026-12" maxlength="240"></label>
 <label><input name="member" type="checkbox">Membresía vigente verificada</label>
 <label>Evidencia de la acción o referencia del certificado<input name="evidence" maxlength="300"></label>
 <button>Registrar decisión</button>
 </form>
+<ul id="approved-periods" hidden></ul>
 <h3>Comprobantes</h3><div id="receipts"></div>
 <h3>Correos</h3><ul id="mail"></ul>
 <h3>Historial</h3><ul id="audit"></ul>
 </section>
-<section class="panel">
+<section id="finance-admin" class="panel" hidden>
 <h2>Ventas y conversión</h2>
 <p>Importes conciliados y conversión de solicitudes centralizadas a matrícula. Los formularios externos se gestionan en su sistema de origen.</p>
 <div class="scroller"><table><thead><tr><th>Capacitación</th><th>Solicitudes</th><th>Matrículas</th><th>Conversión</th><th>Abonos verificados</th></tr></thead><tbody id="report"></tbody></table></div>
+</section>
+<section id="profile-mail-admin" class="panel" hidden>
+<h2>Correos de perfil</h2>
+<ul id="profile-mail"></ul>
 </section>
 </main></body></html>
