@@ -28,6 +28,9 @@ HERE = Path(__file__).parent
 ROOT = HERE.parent
 MODE = os.getenv("REP_ACADEMY_MODE", "preview")
 PREVIEW = MODE == "preview"
+QA_PILOT = os.getenv("REP_ACADEMY_QA_PILOT") == "1"
+PILOT_PROGRAMS = frozenset({"ehep", "esquemas-2026"})
+MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 ORIGIN = (os.getenv("REP_ACADEMY_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL", "")).rstrip("/")
 DB = Path(os.getenv("REP_ACADEMY_DB", str(HERE / "preview.sqlite")))
 ADMIN = os.getenv("REP_ACADEMY_ADMIN", "")
@@ -62,6 +65,8 @@ def database(write=False):
 async def lifespan(_app):
     if MODE not in {"preview", "production"}:
         raise RuntimeError("Modo de Academy inválido")
+    if QA_PILOT and not PREVIEW:
+        raise RuntimeError("El piloto de Academy requiere el modo de prueba")
     if PREVIEW and ADMIN and not ADMIN.lower().endswith(".test"):
         raise RuntimeError("El administrador de prueba debe usar un correo .test")
     if not PREVIEW:
@@ -175,6 +180,10 @@ def enrollment_open(item):
     return not item.get("endDate") or today <= item["endDate"] or item.get("recordingsAvailable") is True
 
 
+def can_register(key, item):
+    return (not QA_PILOT or key in PILOT_PROGRAMS) and enrollment_open(item)
+
+
 def cents(value):
     if value is None:
         return None
@@ -194,6 +203,16 @@ class Registration(Input):
     modality: str = Field(min_length=1, max_length=80)
     tariff: str = Field(pattern="^(general|member)$")
     privacy: bool
+
+
+class Profile(Input):
+    name: str = Field(min_length=3, max_length=100)
+    email: str = Field(max_length=254)
+    privacy: bool
+
+
+class ProfileActivation(Input):
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class Product(Input):
@@ -224,11 +243,12 @@ class Product(Input):
 
 
 class Review(Input):
-    action: str = Field(pattern="^(quote|enroll|access|complete|certificate|cancel)$")
+    action: str = Field(pattern="^(quote|monthly_quote|enroll|access|complete|certificate|cancel)$")
     amount: Decimal | None = None
     instructions: str = Field(default="", max_length=1200)
     membership_verified: bool = False
     evidence: str = Field(default="", max_length=300)
+    periods: list[str] = Field(default_factory=list, max_length=24)
 
 
 class ReceiptReview(Input):
@@ -278,6 +298,15 @@ def deliver(job):
 
 
 def authorized_registration(db, request):
+    header = request.headers.get("authorization", "")
+    if not header and QA_PILOT:
+        profile = current_profile(db, request)
+        record = request.headers.get("x-rep-registration", "")
+        if profile and re.fullmatch(r"[a-f0-9]{20}", record):
+            row = db.execute("SELECT * FROM registrations WHERE id=? AND email=? AND verified=1",
+                             (record, profile["email"])).fetchone()
+            if row:
+                return row
     token = request.headers.get("authorization", "").removeprefix("Bearer ")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         fail(401, "Abre el enlace privado de seguimiento.")
@@ -287,8 +316,53 @@ def authorized_registration(db, request):
     return row
 
 
+def current_profile(db, request):
+    token = request.cookies.get("rep_academy_profile", "")
+    if QA_PILOT and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        return db.execute("SELECT name,email FROM profiles WHERE session_hash=? AND session_expires>?",
+                          (sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
+    return None
+
+
 def paid(db, record):
     return db.execute("SELECT coalesce(sum(amount),0) FROM receipts WHERE registration=? AND state='verified'", (record,)).fetchone()[0]
+
+
+def is_monthly(record):
+    return record["product"] == "esquemas-2026" and record["modality"] == "Mensualidad"
+
+
+def monthly_periods(db, record):
+    return db.execute(
+        """SELECT p.period, p.receipt, r.state FROM monthly_periods p
+           LEFT JOIN receipts r ON r.id=p.receipt
+           WHERE p.registration=? ORDER BY p.period""",
+        (record,),
+    ).fetchall()
+
+
+def payment_open(record):
+    return bool(record["verified"]) and (
+        record["state"] == "quoted"
+        or (is_monthly(record) and record["state"] in {"enrolled", "access"})
+    )
+
+
+def approve_periods(db, row, item, periods):
+    if not is_monthly(row):
+        if periods:
+            fail(422, "Los meses solo corresponden a la modalidad mensual de Esquemas.")
+        return
+    original = BASE[row["product"]][1]
+    first = item["startDate"][:7]
+    last = (item.get("endDate") or original["endDate"])[:7]
+    if not periods or any(not MONTH.fullmatch(p) or not first <= p <= last for p in periods):
+        fail(422, "Indica los meses de la edición en formato AAAA-MM.")
+    existing = {entry["period"] for entry in monthly_periods(db, row["id"])}
+    if len(set(periods)) != len(periods) or existing.intersection(periods):
+        fail(409, "Ya se aprobó alguno de los meses indicados.")
+    db.executemany("INSERT INTO monthly_periods(registration,period) VALUES (?,?)",
+                   ((row["id"], period) for period in sorted(periods)))
 
 
 @app.get("/")
@@ -310,11 +384,12 @@ def sitemap():
 def health():
     with database() as db:
         db.execute("SELECT count(*) FROM products").fetchone()
-    return {"status": "ok"}
+    return {"status": "ok", "preview": PREVIEW, "payments_enabled": False}
 
 
 @app.get("/academy/inscripcion")
 @app.get("/academy/seguimiento")
+@app.get("/academy/perfil")
 def enrollment_page():
     return FileResponse(HERE / "enrollment.html")
 
@@ -337,7 +412,8 @@ def catalog():
         rows = db.execute("SELECT id,public,image IS NOT NULL AS cover FROM products ORDER BY id")
         changes = [{"id": row["id"], **json.loads(row["public"]), **({"cover": f"/api/academy/cover/{row['id']}"} if row["cover"] else {})} for row in rows]
     public = [item if item.get("active") else {"id": item["id"], "active": False} for item in changes]
-    return {"preview": PREVIEW, "changes": public}
+    return {"preview": PREVIEW, "changes": public,
+            "pilot_programs": sorted(PILOT_PROGRAMS) if QA_PILOT else None}
 
 
 @app.get("/api/academy/cover/{key}")
@@ -353,9 +429,9 @@ def cover(key: str):
 def offer(key: str):
     with database() as db:
         item = product(db, key)
-        if not enrollment_open(item):
+        if not can_register(key, item):
             fail(404, "Este formulario no está habilitado.")
-        return {"title": item["title"], "modalities": modalities(item), "preview": PREVIEW,
+        return {"title": item["title"], "modalities": modalities(item), "preview": PREVIEW, "profile_required": QA_PILOT,
                 "general": item.get("generalPrice"), "member": item.get("preferredPrice"),
                 "terms": item.get("value", "")}
 
@@ -366,6 +442,83 @@ def modalities(item):
     if item.get("modality"):
         return [item["modality"]]
     return ["Acceso asincrónico"] if item["group"] == "courses" else ["Participación individual"]
+
+
+@app.get("/api/academy/profile")
+def profile_status(request: Request):
+    if not QA_PILOT:
+        fail(404, "Perfil no disponible.")
+    with database() as db:
+        profile = current_profile(db, request)
+        if not profile:
+            return {"profile": None, "registrations": []}
+        registrations = db.execute(
+            "SELECT id,title,state FROM registrations WHERE email=? AND verified=1 ORDER BY created_at DESC",
+            (profile["email"],),
+        ).fetchall()
+        return {"profile": dict(profile), "registrations": [dict(row) for row in registrations]}
+
+
+@app.post("/api/academy/profile", status_code=202)
+def create_profile(form: Profile, request: Request):
+    if not QA_PILOT:
+        fail(404, "Perfil no disponible.")
+    limit(request, "profile", 18)
+    email = form.email.lower()
+    if not form.privacy or not EMAIL.fullmatch(email) or not email.isascii() or not email.endswith(".test"):
+        fail(422, "Usa un correo ficticio .test y acepta el tratamiento de datos.")
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with database(True) as db:
+        result = db.execute(
+            """INSERT INTO profiles(email,name,activation_hash,activation_expires) VALUES (?,?,?,?)
+               ON CONFLICT(email) DO UPDATE SET name=excluded.name, activation_hash=excluded.activation_hash,
+               activation_expires=excluded.activation_expires
+               WHERE profiles.session_hash IS NULL AND profiles.activation_expires<=?""",
+            (email, form.name, sha256(token.encode()).hexdigest(), now + 900, now),
+        )
+    return {"activation": token if result.rowcount else None}
+
+
+@app.post("/api/academy/profile/activation")
+def activate_profile(form: ProfileActivation, request: Request, response: Response):
+    if not QA_PILOT:
+        fail(404, "Perfil no disponible.")
+    limit(request, "profile_activation", 30)
+    token = secrets.token_urlsafe(32)
+    recovery = secrets.token_urlsafe(32)
+    token_hash = sha256(token.encode()).hexdigest()
+    supplied = sha256(form.token.encode()).hexdigest()
+    now = int(time.time())
+    duration = 7 * 86400
+    with database(True) as db:
+        result = db.execute(
+            """UPDATE profiles SET activation_hash=NULL,recovery_hash=?,session_hash=?,session_expires=?
+               WHERE activation_hash=? AND activation_expires>?""",
+            (sha256(recovery.encode()).hexdigest(), token_hash, now + duration, supplied, now),
+        )
+        if not result.rowcount:
+            result = db.execute("UPDATE profiles SET session_hash=?,session_expires=? WHERE recovery_hash=?",
+                                (token_hash, now + duration, supplied))
+            if not result.rowcount:
+                fail(401, "El enlace privado no es válido o la activación ya se usó.")
+            recovery = None
+    response.set_cookie("rep_academy_profile", token, max_age=duration, httponly=True,
+                        secure=request.url.scheme == "https" or ORIGIN.startswith("https://"), samesite="strict")
+    return {"active": True, "recovery": recovery}
+
+
+@app.post("/api/academy/profile/logout")
+def logout_profile(request: Request, response: Response):
+    if not QA_PILOT:
+        fail(404, "Perfil no disponible.")
+    token = request.cookies.get("rep_academy_profile", "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        with database(True) as db:
+            db.execute("UPDATE profiles SET session_expires=0 WHERE session_hash=?",
+                       (sha256(token.encode()).hexdigest(),))
+    response.delete_cookie("rep_academy_profile")
+    return {"active": False}
 
 
 @app.post("/api/academy/registrations", status_code=202)
@@ -379,17 +532,27 @@ def register(form: Registration, request: Request, tasks: BackgroundTasks):
     token = secrets.token_urlsafe(32)
     record = secrets.token_hex(10)
     with database(True) as db:
+        profile = current_profile(db, request)
+        if QA_PILOT and (not profile or email != profile["email"]):
+            fail(401, "Activa tu perfil REP para solicitar un cupo.")
         item = product(db, form.product)
-        if not enrollment_open(item) or form.modality not in modalities(item):
+        if not can_register(form.product, item) or form.modality not in modalities(item):
             fail(422, "La capacitación o modalidad seleccionada ya no está habilitada.")
-        existing = db.execute("SELECT id FROM registrations WHERE product=? AND email=?", (form.product, email)).fetchone()
+        existing = db.execute("SELECT id,verified FROM registrations WHERE product=? AND email=?", (form.product, email)).fetchone()
         if existing:
-            return {"preview": PREVIEW, "tracking": None}
+            if profile and not existing["verified"]:
+                db.execute("UPDATE registrations SET verified=1 WHERE id=?", (existing["id"],))
+                audit(db, existing["id"], "participant", "profile_verified")
+            return {"preview": PREVIEW, "tracking": f"/academy/seguimiento?solicitud={existing['id']}" if profile else None}
         db.execute(
-            "INSERT INTO registrations(id,product,title,name,email,modality,tariff,token_hash) VALUES (?,?,?,?,?,?,?,?)",
-            (record, form.product, item["title"], form.name, email, form.modality, form.tariff, sha256(token.encode()).hexdigest()),
+            "INSERT INTO registrations(id,product,title,name,email,modality,tariff,token_hash,verified) VALUES (?,?,?,?,?,?,?,?,?)",
+            (record, form.product, item["title"], profile["name"] if profile else form.name, email,
+             form.modality, form.tariff, sha256(token.encode()).hexdigest(), bool(profile)),
         )
         audit(db, record, "participant", "received")
+        if profile:
+            audit(db, record, "participant", "profile_verified")
+            return {"preview": True, "tracking": f"/academy/seguimiento?solicitud={record}"}
         link = f"/academy/seguimiento#{token}"
         job = queue(db, record, "verify", f"Verifica tu correo y consulta tu solicitud privada:\n{ORIGIN}{link}")
     tasks.add_task(deliver, job)
@@ -413,6 +576,12 @@ def status(request: Request):
         fields = ("id", "title", "state", "amount", "verified", "instructions", "certificate")
         payload = {key: row[key] for key in fields}
         payload["paid"] = paid(db, row["id"])
+        periods = monthly_periods(db, row["id"]) if is_monthly(row) else []
+        payload["periods"] = [{"period": r["period"], "state": r["state"]} for r in periods]
+        pending = db.execute("SELECT 1 FROM receipts WHERE registration=? AND state='pending'", (row["id"],)).fetchone()
+        single = row["product"] == "ehep" or bool(periods)
+        payload["can_upload"] = payment_open(row) and (row["amount"] or 0) > payload["paid"] and not (single and pending)
+        payload["full_receipt"] = single
         payload["classroom"] = row["classroom"] if row["state"] in {"access", "complete", "certificate"} else ""
         payload["receipts"] = [dict(r) for r in db.execute(
             "SELECT reference,state,amount FROM receipts WHERE registration=? ORDER BY id DESC", (row["id"],)
@@ -440,13 +609,24 @@ async def receipt(request: Request):
     image = image_data(raw)
     with database(True) as db:
         row = authorized_registration(db, request)
-        if not row["verified"] or row["state"] != "quoted" or amount + paid(db, row["id"]) > row["amount"]:
+        balance = (row["amount"] or 0) - paid(db, row["id"])
+        if not payment_open(row) or amount > balance:
             fail(409, "El comprobante excede el saldo o tu solicitud aún no admite pagos.")
+        periods = monthly_periods(db, row["id"]) if is_monthly(row) else []
+        if row["product"] == "ehep" or periods:
+            if amount != balance:
+                fail(422, "El comprobante debe cubrir el total del abono autorizado.")
+            pending = db.execute("SELECT 1 FROM receipts WHERE registration=? AND state='pending'", (row["id"],)).fetchone()
+            if pending:
+                fail(409, "REP ya tiene un comprobante pendiente para este abono.")
         try:
-            db.execute("INSERT INTO receipts(registration,reference,fingerprint,image,amount) VALUES (?,?,?,?,?)",
-                       (row["id"], reference, sha256(image).hexdigest(), image, amount))
+            cursor = db.execute("INSERT INTO receipts(registration,reference,fingerprint,image,amount) VALUES (?,?,?,?,?)",
+                                (row["id"], reference, sha256(image).hexdigest(), image, amount))
         except sqlite3.IntegrityError:
             fail(409, "La referencia o imagen ya está registrada.")
+        if periods:
+            db.execute("UPDATE monthly_periods SET receipt=? WHERE registration=? AND receipt IS NULL",
+                       (cursor.lastrowid, row["id"]))
         audit(db, row["id"], "participant", "receipt_received", reference)
     return {"state": "pending"}
 
@@ -478,12 +658,13 @@ def dashboard(q: str = "", _actor=Depends(admin)):
 @app.get("/api/academy/admin/registration/{record}")
 def admin_registration(record: str, _actor=Depends(admin)):
     with database() as db:
-        row = db.execute("SELECT id,title,state,amount,verified,instructions FROM registrations WHERE id=?", (record,)).fetchone()
+        row = db.execute("SELECT id,title,product,modality,state,amount,verified,instructions FROM registrations WHERE id=?", (record,)).fetchone()
         if not row:
             fail(404, "Solicitud no encontrada.")
         return {
             "registration": dict(row),
-            "receipts": [dict(r) for r in db.execute("SELECT id,reference,amount,state,bank_reference FROM receipts WHERE registration=? ORDER BY id", (record,))],
+            "periods": [dict(p) for p in monthly_periods(db, record)] if is_monthly(row) else [],
+            "receipts": [dict(r) for r in db.execute("SELECT id,reference,amount,state,bank_reference FROM receipts WHERE registration=? ORDER BY id DESC", (record,))],
             "mail": [dict(r) for r in db.execute("SELECT id,kind,state,created_at FROM mail WHERE registration=?", (record,))],
             "audit": [dict(r) for r in db.execute("SELECT actor,action,details,created_at FROM audit WHERE subject=? ORDER BY id DESC", (record,))],
         }
@@ -567,7 +748,7 @@ def reconcile(receipt_id: int, form: ReceiptReview, actor=Depends(admin)):
         if not row:
             fail(404, "Comprobante no encontrado.")
         record = db.execute("SELECT * FROM registrations WHERE id=?", (row["registration"],)).fetchone()
-        if row["state"] != "pending" or record["state"] != "quoted":
+        if row["state"] != "pending" or not payment_open(record):
             fail(409, "El comprobante no está pendiente de conciliación.")
         if form.approved:
             reference = form.bank_reference.upper()
@@ -581,6 +762,8 @@ def reconcile(receipt_id: int, form: ReceiptReview, actor=Depends(admin)):
                 fail(409, "La referencia bancaria ya fue conciliada.")
         else:
             db.execute("UPDATE receipts SET state='rejected' WHERE id=?", (receipt_id,))
+            db.execute("UPDATE monthly_periods SET receipt=NULL WHERE registration=? AND receipt=?",
+                       (record["id"], receipt_id))
         action = "payment_verified" if form.approved else "receipt_rejected"
         audit(db, record["id"], actor, action, f"{receipt_id} · {form.evidence}")
     return {"state": action}
@@ -599,15 +782,29 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
                 amount = cents(form.amount)
                 if amount is None or (amount and not form.instructions):
                     fail(422, "Indica el importe y, si corresponde, las instrucciones de pago.")
+                if is_monthly(row) and not amount:
+                    fail(422, "Indica el importe confirmado para esos meses.")
                 if row["tariff"] == "member" and not form.membership_verified:
                     fail(409, "Verifica la membresía antes de aplicar la tarifa preferencial.")
                 advertised = item.get("preferredPrice" if row["tariff"] == "member" else "generalPrice")
                 if advertised is not None and amount != advertised and not form.evidence:
                     fail(422, "Documenta la autorización de la diferencia de precio.")
+                approve_periods(db, row, item, form.periods)
                 db.execute("UPDATE registrations SET amount=?,instructions=?,member_verified=? WHERE id=?",
                            (amount, form.instructions, form.membership_verified, record))
                 state = "quoted"
                 job = queue(db, record, "quote", f"REP revisó tu solicitud para {row['title']}. Consulta el importe y las instrucciones en tu enlace privado de seguimiento.")
+            case "monthly_quote" if is_monthly(row) and row["state"] in {"enrolled", "access"} and item and item["active"]:
+                if paid(db, record) != row["amount"] or not monthly_periods(db, record):
+                    fail(409, "Primero concilia el abono anterior y sus meses aprobados.")
+                amount = cents(form.amount)
+                if not amount or not form.instructions:
+                    fail(422, "Indica el importe de los nuevos meses y las instrucciones de pago.")
+                approve_periods(db, row, item, form.periods)
+                db.execute("UPDATE registrations SET amount=amount+?,instructions=? WHERE id=?",
+                           (amount, form.instructions, record))
+                audit(db, record, actor, "monthly_quote", ", ".join(sorted(form.periods)))
+                return {"state": row["state"]}
             case "enroll" if row["state"] == "quoted" and row["verified"] and paid(db, record) == row["amount"]:
                 state = "enrolled"
                 job = queue(db, record, "welcome", f"REP confirmó tu matrícula en {row['title']}. Consulta la habilitación de tu aula en el enlace privado de seguimiento.")

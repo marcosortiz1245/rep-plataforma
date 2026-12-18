@@ -135,7 +135,17 @@ async function openReview(id, scroll=false){
   el('review').hidden=false;
   el('review-title').textContent=registration.title+' · '+id;
   el('review-state').textContent=stages[registration.state]+' · '+(registration.verified?'Correo verificado':'Correo pendiente de verificación');
-  el('decision').reset();
+  const decision=el('decision');
+  decision.reset();
+  const monthly=registration.product==='esquemas-2026'&&registration.modality==='Mensualidad';
+  const monthlyQuote=decision.querySelector('option[value="monthly_quote"]');
+  monthlyQuote.disabled=monthlyQuote.hidden=!monthly||!['enrolled','access'].includes(registration.state);
+  el('period-input').hidden=!monthly;
+  decision.elements.periods.disabled=!monthly;
+  el('approved-periods').hidden=!data.periods.length;
+  el('approved-periods').replaceChildren(...data.periods.map(item=>
+    node('li',`${item.period} · ${{pending:'Comprobante pendiente',verified:'Abono verificado'}[item.state]||'Aprobado para pago'}`)
+  ));
   el('receipts').replaceChildren(...data.receipts.map(receiptPanel));
   el('audit').replaceChildren(...data.audit.map(entry=>node('li',`${entry.created_at} UTC · ${entry.actor} · ${stages[entry.action]||entry.action}${entry.details?' · '+entry.details:''}`)));
   el('mail').replaceChildren(...data.mail.map(entry=>{
@@ -157,6 +167,9 @@ async function openReview(id, scroll=false){
 handle(el('decision'),async form=>{
   const data={action:form.get('action'),amount:form.get('amount')||null,instructions:form.get('instructions'),
     membership_verified:form.has('member'),evidence:form.get('evidence')};
+  if(['quote','monthly_quote'].includes(data.action)&&form.has('periods')){
+    data.periods=form.get('periods').split(',').map(month=>month.trim()).filter(Boolean);
+  }
   await api('/registration/'+encodeURIComponent(record),{method:'POST',data});
   await refresh();
   await openReview(record);

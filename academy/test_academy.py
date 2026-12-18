@@ -1,11 +1,14 @@
 """Integration tests with temporary storage and simulated transfers."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 import os
 import secrets
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -29,9 +32,10 @@ class AcademyTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "test.sqlite"
         self.secret = secrets.token_urlsafe(32)
-        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "ADMIN", "ADMIN_SECRET", "ORIGIN")}
+        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "QA_PILOT", "ADMIN", "ADMIN_SECRET", "ORIGIN")}
         academy.DB = self.path
         academy.PREVIEW = True
+        academy.QA_PILOT = False
         academy.ADMIN = ADMIN
         academy.ADMIN_SECRET = self.secret
         academy.ORIGIN = "http://testserver"
@@ -135,6 +139,91 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(self.admin("/product/capacitacion-de-prueba", "PUT", json=item).status_code, 200)
         self.assertEqual(self.client.get(PREFIX+"catalog").json()["changes"], [{"id":"capacitacion-de-prueba","active":False}])
         self.assertEqual(self.client.get(PREFIX+"cover/capacitacion-de-prueba").status_code, 404)
+
+    def test_one_profile_ehep_then_esquemas_with_manual_receipts(self):
+        clock = self.enterContext(patch.object(academy, "datetime", wraps=datetime))
+        clock.now.return_value = datetime(2026, 12, 21, tzinfo=ZoneInfo("America/Guayaquil"))
+        academy.QA_PILOT = True
+        self.assertEqual(self.client.get(PREFIX+"offer/ados-adi").status_code, 404)
+        email = "persona@example.test"
+        person = {"name": "Participante de prueba", "email": email, "privacy": True}
+        ehep = {**person, "product": "ehep", "modality": "Preparación EHEP", "tariff": "general"}
+        self.assertEqual(self.client.post(PREFIX+"registrations", headers=HEADERS, json=ehep).status_code, 401)
+        created = self.client.post(PREFIX+"profile", headers=HEADERS, json=person)
+        activation = created.json()["activation"]
+        self.assertTrue(activation)
+        activated = self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": activation})
+        self.assertTrue(activated.json()["active"])
+        recovery = activated.json()["recovery"]
+        self.assertEqual(self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": activation}).status_code, 401)
+        self.assertEqual(self.client.post(PREFIX+"registrations", headers=HEADERS, json={**ehep, "email": "otra@example.test"}).status_code, 401)
+        self.admin("/product/ehep", "PUT", json={
+            "group":"events", "title":"REP EHEP Academy", "kind":"Preparación", "description":"Piloto ficticio",
+            "modality":"Preparación EHEP", "classroom":"https://classroom.google.com/c/AulaFicticia",
+        }).raise_for_status()
+
+        def register_course(payload):
+            response = self.client.post(PREFIX+"registrations", headers=HEADERS, json=payload)
+            response.raise_for_status()
+            tracking = response.json()["tracking"]
+            record = tracking.split("?solicitud=")[-1]
+            return "/registration/"+record, {**HEADERS, "X-REP-Registration": record}
+
+        def follow(headers):
+            return self.client.get(PREFIX+"registration", headers=headers).json()
+
+        def review(path, **body):
+            return self.admin(path, "POST", json=body)
+
+        def reconcile(receipt_id, amount, reference):
+            review("/receipt/"+str(receipt_id), approved=True, amount=amount,
+                   bank_reference=reference, evidence="Conciliación ficticia").raise_for_status()
+
+        path, headers = register_course(ehep)
+        self.assertTrue(follow(headers)["verified"])
+        self.assertFalse(follow(headers)["can_upload"])
+        self.assertEqual(self.receipt(headers, "EHEP-UNO", 30, "red").status_code, 409)
+        review(path, action="quote", amount=30, instructions="Transferencia ficticia").raise_for_status()
+        self.assertEqual(self.receipt(headers, "EHEP-UNO", 10, "red").status_code, 422)
+        self.receipt(headers, "EHEP-UNO", 30, "red").raise_for_status()
+        self.assertFalse(follow(headers)["can_upload"])
+        self.assertEqual(follow(headers)["paid"], 0)
+        self.assertEqual(follow(headers)["classroom"], "")
+        entry = self.admin(path).json()["receipts"][0]
+        self.assertEqual(entry["state"], "pending")
+        self.assertEqual(self.admin("/receipt/"+str(entry["id"])).headers["content-type"], "image/jpeg")
+        self.assertEqual(review(path, action="enroll").status_code, 409)
+        reconcile(entry["id"], 30, "BANCO-EHEP")
+        review(path, action="enroll").raise_for_status()
+        review(path, action="access", evidence="Invitación simulada").raise_for_status()
+        self.assertTrue(follow(headers)["classroom"].endswith("/AulaFicticia"))
+
+        scheme = {**person, "product": "esquemas-2026", "modality": "Mensualidad", "tariff": "general"}
+        path, headers = register_course(scheme)
+        self.assertFalse(follow(headers)["can_upload"])
+        self.assertEqual(review(path, action="quote", amount=30, instructions="Simulación").status_code, 422)
+        review(path, action="quote", amount=30, instructions="Simulación", periods=["2026-11","2026-12"]).raise_for_status()
+        self.assertEqual([r["period"] for r in follow(headers)["periods"]], ["2026-11", "2026-12"])
+        self.receipt(headers, "ESQ-INICIAL", 30, "green").raise_for_status()
+        self.assertEqual([r["state"] for r in follow(headers)["periods"]], ["pending", "pending"])
+        first_receipt = self.admin(path).json()["receipts"][0]["id"]
+        reconcile(first_receipt, 30, "BANCO-ESQ-1")
+        review(path, action="enroll").raise_for_status()
+        self.assertEqual(review(path, action="monthly_quote", amount=15, instructions="Simulación", periods=["2026-12"]).status_code, 409)
+        review(path, action="monthly_quote", amount=15, instructions="Simulación", periods=["2027-01"]).raise_for_status()
+        self.receipt(headers, "ESQ-ENERO", 15, "blue").raise_for_status()
+        second_receipt = self.admin(path).json()["receipts"][0]["id"]
+        reconcile(second_receipt, 15, "BANCO-ESQ-2")
+        result = follow(headers)
+        self.assertEqual(result["state"], "enrolled")
+        self.assertEqual(result["paid"], 4500)
+        self.assertEqual([r["state"] for r in result["periods"]], ["verified"]*3)
+        self.assertEqual(len(self.client.get(PREFIX+"profile").json()["registrations"]), 2)
+        self.client.post(PREFIX+"profile/logout", headers=HEADERS).raise_for_status()
+        self.assertEqual(self.client.get(PREFIX+"registration", headers=headers).status_code, 401)
+        self.client.post(PREFIX+"profile/activation", headers=HEADERS, json={"token": recovery}).raise_for_status()
+        self.assertEqual(follow(headers)["paid"], 4500)
+        self.assertFalse(self.client.get("/healthz").json()["payments_enabled"])
 
 
 if __name__ == "__main__":

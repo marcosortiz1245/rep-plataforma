@@ -15,6 +15,12 @@ python -m uvicorn academy.app:app --host 127.0.0.1 --port 3000
 - Administración: `/academy/admin`. Configura `REP_ACADEMY_ADMIN` con un correo `.test` y `REP_ACADEMY_ADMIN_SECRET` con un valor aleatorio de 32 caracteres o más. El panel permite editar una ficha y verificar su aparición en el catálogo. Las pruebas generan su propia clave efímera.
 - La prueba integrada cubre solicitudes concurrentes, persistencia después de reiniciar, comprobantes repetidos, referencia bancaria repetida, conciliación parcial, matrícula, bienvenida en cola, aula y referencia de certificado.
 
+### Piloto de EHEP y Esquemas
+
+Arranca Academy con `REP_ACADEMY_MODE=preview`, `REP_ACADEMY_QA_PILOT=1` y una base SQLite nueva mediante `REP_ACADEMY_DB`. Usa únicamente datos ficticios. En `/academy/perfil`, crea y activa un perfil con un correo `.test`. Guarda el enlace privado que muestra QA para volver a entrar. El piloto simula la verificación del correo y no realiza envíos SMTP.
+
+Desde el mismo perfil, solicita un cupo en EHEP y otro en Esquemas. En el panel administrativo, aprueba cada cupo con un importe y unas instrucciones ficticias. Antes de esa aprobación, el seguimiento bloquea los comprobantes. EHEP admite un comprobante por el total confirmado. Para la modalidad mensual de Esquemas, indica en el panel qué meses cubre el importe, por ejemplo `2026-11, 2026-12`. Después de conciliar el abono y confirmar la matrícula, puedes autorizar otra mensualidad en la misma inscripción. El enlace al aula aparece en el seguimiento tras la autorización del equipo.
+
 ## Operación
 
 1. Verifica la edición y disponibilidad de una capacitación antes de abrir inscripciones. La ficha permite configurar un formulario público de inscripción comprobado o utilizar el formulario centralizado. Los formularios externos conservan su propia operación y sus resultados quedan fuera de las métricas de la inscripción centralizada.

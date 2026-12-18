@@ -61,6 +61,7 @@
 <div class="fields">
 <label>Acción<select name="action">
 <option value="quote">Aprobar cupo e indicar importe</option>
+<option value="monthly_quote" hidden disabled>Aprobar otra mensualidad de Esquemas</option>
 <option value="enroll">Confirmar matrícula y poner en cola la bienvenida</option>
 <option value="access">Registrar autorización e invitación al aula</option>
 <option value="complete">Confirmar requisitos académicos</option>
@@ -70,10 +71,12 @@
 <label>Importe total (USD, 0 si es gratuito)<input name="amount" type="number" min="0" step=".01" max="100000"></label>
 </div>
 <label>Instrucciones de pago para el seguimiento privado<textarea name="instructions" maxlength="1200"></textarea></label>
+<label id="period-input" hidden>Meses que cubre el importe (AAAA-MM, separados por comas)<input name="periods" placeholder="2026-11, 2026-12" maxlength="240"></label>
 <label><input name="member" type="checkbox">Membresía vigente verificada</label>
 <label>Evidencia de la acción o referencia del certificado<input name="evidence" maxlength="300"></label>
 <button>Registrar decisión</button>
 </form>
+<ul id="approved-periods" hidden></ul>
 <h3>Comprobantes</h3><div id="receipts"></div>
 <h3>Correos</h3><ul id="mail"></ul>
 <h3>Historial</h3><ul id="audit"></ul>

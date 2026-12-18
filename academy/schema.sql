@@ -37,6 +37,16 @@ CREATE TABLE IF NOT EXISTS receipts (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS profiles (
+    email TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    activation_hash TEXT UNIQUE,
+    activation_expires INTEGER NOT NULL,
+    recovery_hash TEXT UNIQUE,
+    session_hash TEXT UNIQUE,
+    session_expires INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY,
     subject TEXT NOT NULL,
@@ -44,6 +54,13 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL,
     details TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS monthly_periods (
+    registration TEXT NOT NULL REFERENCES registrations(id),
+    period TEXT NOT NULL,
+    receipt INTEGER REFERENCES receipts(id),
+    PRIMARY KEY(registration,period)
 );
 
 CREATE TABLE IF NOT EXISTS mail (
