@@ -29,7 +29,13 @@ class AcademyTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "test.sqlite"
         self.secret = secrets.token_urlsafe(32)
-        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "ADMIN", "ADMIN_SECRET", "ORIGIN")}
+        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "ADMIN", "ADMIN_SECRET", "ORIGIN", "DATABASE_URL", "PUBLIC_ORIGIN", "MODE", "SCHEMA")}
+        academy.DATABASE_URL = ""
+        if os.getenv("REP_ACADEMY_TEST_PG") == "1":
+            academy.DATABASE_URL = "postgresql://postgres@127.0.0.1:5432/academy_test"
+            academy.SCHEMA = "test_" + secrets.token_hex(12)
+        academy.PUBLIC_ORIGIN = ""
+        academy.MODE = "preview"
         academy.DB = self.path
         academy.PREVIEW = True
         academy.ADMIN = ADMIN
@@ -56,6 +62,25 @@ class AcademyTest(unittest.TestCase):
     def receipt(self, headers, ref, amount, color):
         return self.client.post(PREFIX+"receipt", headers=headers, data={"reference": ref, "amount": str(amount)},
                                 files={"file": ("comprobante.png", image(color), "image/png")})
+
+    def test_all_catalog_forms(self):
+        for key in academy.BASE:
+            with self.subTest(product=key):
+                with academy.database() as db:
+                    item = academy.product(db, key)
+                offer = self.client.get(PREFIX+"offer/"+key)
+                if not academy.enrollment_open(item):
+                    self.assertEqual(offer.status_code, 404)
+                    continue
+                self.assertEqual(offer.status_code, 200)
+                self.assertEqual(offer.json()["title"], item["title"])
+                response = self.client.post(PREFIX+"registrations", headers=HEADERS, json={
+                    "email": "catalog@example.test", "product": key, "tariff": "general",
+                    "privacy": True, "name": "Participante de prueba",
+                    "modality": offer.json()["modalities"][0],
+                })
+                self.assertEqual(response.status_code, 202, response.text)
+                self.assertTrue(response.json()["tracking"])
 
     def test_purchase_and_authorized_fulfillment(self):
         self.assertEqual(self.client.get("/academy/admin").status_code, 401)
@@ -88,10 +113,14 @@ class AcademyTest(unittest.TestCase):
         }).status_code, 200)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
         self.assertEqual(self.receipt(headers, "PRUEBA-3", 25, "green").status_code, 201)
-        self.assertEqual(self.admin("/receipt/2", "POST", json={
+        receipts = self.admin(admin_path).json()["receipts"]
+        self.assertEqual([r["reference"] for r in receipts], ["PRUEBA-1", "PRUEBA-3"])
+        # PostgreSQL sequences also advance on rejected duplicate inserts.
+        second = f"/receipt/{receipts[1]['id']}"
+        self.assertEqual(self.admin(second, "POST", json={
             "approved":True,"bank_reference":"BANCO-001","amount":25,"evidence":"Abono sintético.",
         }).status_code, 409)
-        self.assertEqual(self.admin("/receipt/2", "POST", json={
+        self.assertEqual(self.admin(second, "POST", json={
             "approved":True,"bank_reference":"BANCO-002","amount":25,"evidence":"Abono sintético.",
         }).status_code, 200)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 200)

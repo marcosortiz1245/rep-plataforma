@@ -588,7 +588,7 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
                 if advertised is not None and amount != advertised and not form.evidence:
                     fail(422, "Documenta la autorización de la diferencia de precio.")
                 db.execute("UPDATE registrations SET amount=?,instructions=?,member_verified=? WHERE id=?",
-                           (amount, form.instructions, form.membership_verified, record))
+                           (amount, form.instructions, int(form.membership_verified), record))
                 state = "quoted"
                 job = queue(db, record, "quote", f"REP revisó tu solicitud para {row['title']}. Consulta el importe y las instrucciones en tu enlace privado de seguimiento.")
             case "enroll" if row["state"] == "quoted" and row["verified"] and paid(db, record) == row["amount"]:
