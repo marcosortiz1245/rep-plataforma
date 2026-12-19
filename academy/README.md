@@ -48,3 +48,13 @@ La autorización de Classroom y la emisión de certificados siguen siendo tareas
 Desde la raíz ejecuta `python -m unittest academy.test_academy`. Para repetir en PostgreSQL crea una base desechable llamada `academy_test` en 127.0.0.1 puerto 5432 con usuario local postgres y ejecuta `REP_ACADEMY_TEST_PG=1 python -m unittest academy.test_academy`. Cada caso utiliza un esquema nuevo. Retira el clúster desechable tras la prueba.
 
 Con PostgreSQL, preview usa rep_academy_preview, smoke conserva rep_academy_smoke y production conserva rep_academy. Antes de desplegar, confirmar modo y permisos existentes. Si preview antes usaba rep_academy, revisar con el custodio los datos previos y conservar un respaldo. El cambio no copia ni elimina registros.
+
+### Comprobación previa al cambio de modo
+
+El panel privado muestra el modo efectivo y los requisitos de configuración pendientes. Para revisar el entorno del servicio candidato antes de arrancar, ejecutar desde su raíz:
+
+```sh
+python -c 'from academy.app import deployment_checks; missing=[k for k,v in deployment_checks().items() if not v]; print(missing); raise SystemExit(bool(missing))'
+```
+
+Esta comprobación no envía mensajes ni abre conexiones de base de datos. Una lista vacía solo valida configuración. Revisar que el origen público coincida exactamente con el sitio y el origen API con el servicio, ambos sin rutas. La rama del blueprint corresponde a academy-render-free. No sincronizar este blueprint ni cambiar el modo sin autorización de producción. El modo smoke también devuelve preview=true. La respuesta pública por sí sola no distingue smoke de preview.

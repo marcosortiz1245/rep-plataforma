@@ -6,6 +6,7 @@ import os
 import secrets
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -62,6 +63,28 @@ class AcademyTest(unittest.TestCase):
     def receipt(self, headers, ref, amount, color):
         return self.client.post(PREFIX+"receipt", headers=headers, data={"reference": ref, "amount": str(amount)},
                                 files={"file": ("comprobante.png", image(color), "image/png")})
+
+    def test_deployment_status(self):
+        self.assertNotIn("deployment", self.client.get(PREFIX+"catalog").json())
+        self.assertEqual(self.client.get(PREFIX+"admin").status_code, 401)
+        dashboard = self.admin("").json()
+        self.assertNotIn(self.secret, str(dashboard))
+        self.assertEqual(dashboard["deployment"]["mode"], "preview")
+        self.assertFalse(dashboard["deployment"]["checks"]["modo comercial"])
+        with patch.multiple(academy, MODE="production", PREVIEW=False,
+                            ADMIN="admin@example.invalid", PUBLIC_ORIGIN="https://qa.invalid",
+                            ORIGIN="https://api.invalid", MAIL_SECRET="x"*32,
+                            MAIL_URL="https://script.google.com/macros/s/QA/exec",
+                            DATABASE_URL="postgresql://localhost/academy_test"):
+            self.assertTrue(all(academy.deployment_checks().values()))
+            with patch.object(academy, "PUBLIC_ORIGIN", "https://qa.invalid/path"):
+                with self.assertRaisesRegex(RuntimeError, "origen público"):
+                    with TestClient(academy.app):
+                        self.fail("Invalid origin accepted")
+            with patch.object(academy, "MAIL_SECRET", ""):
+                with self.assertRaisesRegex(RuntimeError, "clave del puente"):
+                    with TestClient(academy.app):
+                        self.fail("Missing bridge secret accepted")
 
     def test_separate_storage(self):
         self.assertEqual(academy.schema_for_mode("production"), "rep_academy")

@@ -51,6 +51,14 @@ function row(values){
 async function refresh(selected=selection.value){
   const search=el('search').elements.q.value.trim();
   const data=await api(search?'?q='+encodeURIComponent(search):'');
+  if(data.deployment){
+    const pending=Object.entries(data.deployment.checks).filter(([,ok])=>!ok).map(([label])=>label);
+    const banner=el("deployment");
+    banner.hidden=false;
+    banner.textContent="Modo "+data.deployment.mode+". "+(pending.length
+      ? "Antes de abrir inscripciones, revisa "+pending.join(", ")+"."
+      : "Configuración comercial presente. Verifica la entrega del correo y el acceso al aula.");
+  }
   selection.replaceChildren(new Option('Nueva capacitación',''),...data.products.map(item=>new Option(item.title,item.id)));
   selection.value=selected;
   el('registrations').replaceChildren(...data.registrations.map(item=>{

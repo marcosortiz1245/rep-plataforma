@@ -57,20 +57,37 @@ def database(write=False):
     return storage.transaction(DB, DATABASE_URL, SCHEMA, write)
 
 
+def deployment_checks():
+    """Names and booleans only. Never expose configuration values."""
+    def origin(value):
+        return bool(checked_url(value) and value == "https://" + urlsplit(value).netloc)
+
+    return {
+        "modo comercial": MODE == "production",
+        "PostgreSQL configurado": bool(DATABASE_URL),
+        "origen de la API": origin(ORIGIN),
+        "origen público": origin(PUBLIC_ORIGIN),
+        "administrador comercial": bool(ADMIN and not ADMIN.lower().endswith(".test")),
+        "clave de administración": len(ADMIN_SECRET) >= 32,
+        "puente de correo": bool(checked_url(MAIL_URL, ("script.google.com",))
+            and re.fullmatch(r"/macros/s/[\w-]+/exec", urlsplit(MAIL_URL).path)),
+        "clave del puente": len(MAIL_SECRET) >= 32,
+    }
+
+
 @asynccontextmanager
 async def lifespan(_app):
-    if MODE not in {"preview", "smoke", "production"}:
-        raise RuntimeError("Modo de Academy inválido")
     if PREVIEW and ADMIN and not ADMIN.lower().endswith(".test"):
         raise RuntimeError("El administrador de prueba debe usar un correo .test")
-    if MODE in {"smoke", "production"}:
-        if not (checked_url(ORIGIN) and checked_url(PUBLIC_ORIGIN) and DATABASE_URL and len(ADMIN_SECRET) >= 32 and ADMIN):
+    checks = deployment_checks()
+    if MODE == "smoke":
+        if not (checks["origen de la API"] and checks["origen público"] and DATABASE_URL
+                and checks["clave de administración"] and ADMIN):
             raise RuntimeError("Academy requiere PostgreSQL, orígenes HTTPS y administrador")
-    if not PREVIEW:
-        mail_path = urlsplit(MAIL_URL).path
-        if not (checked_url(MAIL_URL, ("script.google.com",)) and re.fullmatch(r"/macros/s/[\w-]+/exec", mail_path)
-                and len(MAIL_SECRET) >= 32):
-            raise RuntimeError("Academy requiere el puente autorizado de Google Apps Script")
+    if MODE == "production":
+        missing = [name for name, ok in checks.items() if not ok]
+        if missing:
+            raise RuntimeError("Configuración comercial incompleta. Revisar " + ", ".join(missing))
     os.umask(0o077)
     storage.initialize(DB, DATABASE_URL, SCHEMA)
     yield
@@ -461,7 +478,8 @@ def dashboard(q: str = "", _actor=Depends(admin)):
              ORDER BY created_at DESC, id DESC LIMIT 200
         """, (search,))]
         return {"products": [{k: v for k, v in item.items() if k in Product.model_fields or k == "id"} for item in products],
-                "report": report, "registrations": registrations, "preview": PREVIEW}
+                "report": report, "registrations": registrations, "preview": PREVIEW,
+                "deployment": {"mode": MODE, "checks": deployment_checks()}}
 
 
 @app.get("/api/academy/admin/registration/{record}")

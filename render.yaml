@@ -2,7 +2,7 @@ services:
   - type: web
     name: rep-academy-api
     runtime: python
-    branch: main
+    branch: academy-render-free
     plan: free
     region: oregon
     buildCommand: python -m pip install -r academy/requirements.txt
