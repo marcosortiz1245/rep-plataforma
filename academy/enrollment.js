@@ -103,6 +103,7 @@ async function initialize(){
     if(tracking){await showStatus();return;}
     if(!program) throw new Error('Selecciona una capacitación en el catálogo.');
     const data=await api('offer/'+encodeURIComponent(program));
+    if(apiBase && data.preview!==false) throw new Error('La inscripción centralizada aún no está habilitada. Consulta el catálogo para ver los formularios disponibles.');
     byId('title').textContent=data.title;
     for(const option of data.modalities) byId('register').elements.modality.add(new Option(option));
     if(data.general!==null){

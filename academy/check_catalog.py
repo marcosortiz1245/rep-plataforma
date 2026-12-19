@@ -45,4 +45,34 @@ with sync_playwright() as pw:
         assert event.get_by_text("Inscribirme").count() == 1
         print(width, len(keys), "OK")
         page.close()
+    # Simulate the public origin entirely offline, including the CORS preflight.
+    assets = Path(__file__).resolve().parent
+    for preview in (True, False, None):
+        page = browser.new_page()
+        origin = "https://rep-plataforma.onrender.com"
+
+        def public_form(route):
+            url = route.request.url
+            if url.startswith(origin + "/academy/enrollment.html?"):
+                route.fulfill(path=assets / "enrollment.html")
+            elif url == origin + "/academy/enrollment.js":
+                route.fulfill(path=assets / "enrollment.js")
+            elif url.endswith("/api/academy/offer/ehep"):
+                route.fulfill(headers={"Access-Control-Allow-Origin": origin,
+                                       "Access-Control-Allow-Headers": "X-REP-Academy"},
+                              json={"title": "EHEP", "modalities": ["Virtual"],
+                                    "general": 3000, "member": 2000, "preview": preview})
+            else:
+                route.abort()
+
+        page.route("**/*", public_form)
+        page.goto(origin + "/academy/enrollment.html?programa=ehep")
+        if preview is False:
+            page.locator("#register").wait_for(timeout=5000)
+            assert "Miembros" in page.locator("#prices").inner_text()
+        else:
+            page.locator("#message").wait_for(timeout=5000)
+            assert "no está habilitada" in page.locator("#message").inner_text()
+            assert page.locator("#register").is_hidden()
+        page.close()
     browser.close()
