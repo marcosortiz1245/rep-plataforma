@@ -63,6 +63,13 @@ class AcademyTest(unittest.TestCase):
         return self.client.post(PREFIX+"receipt", headers=headers, data={"reference": ref, "amount": str(amount)},
                                 files={"file": ("comprobante.png", image(color), "image/png")})
 
+    def test_separate_storage(self):
+        self.assertEqual(academy.schema_for_mode("production"), "rep_academy")
+        self.assertEqual(academy.schema_for_mode("smoke"), "rep_academy_smoke")
+        self.assertEqual(academy.schema_for_mode("preview"), "rep_academy_preview")
+        with self.assertRaises(KeyError):
+            academy.schema_for_mode("other")
+
     def test_all_catalog_forms(self):
         for key in academy.BASE:
             with self.subTest(product=key):

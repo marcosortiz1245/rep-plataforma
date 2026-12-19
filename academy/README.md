@@ -42,3 +42,9 @@ El sitio estático `rep-plataforma` conserva el catálogo y las pantallas públi
 4. En Render, guarda el URL terminado en `/exec` en `REP_ACADEMY_MAIL_URL`. Verifica recepción en un buzón institucional autorizado con un alias de prueba. No introduzcas enlaces de seguimiento ni claves en tickets o registros.
 
 La autorización de Classroom y la emisión de certificados siguen siendo tareas institucionales verificadas por operadores. Los pagos continúan por transferencia manual, sin pasarela automática.
+
+### Regresión local de cobros simulados
+
+Desde la raíz ejecuta `python -m unittest academy.test_academy`. Para repetir en PostgreSQL crea una base desechable llamada `academy_test` en 127.0.0.1 puerto 5432 con usuario local postgres y ejecuta `REP_ACADEMY_TEST_PG=1 python -m unittest academy.test_academy`. Cada caso utiliza un esquema nuevo. Retira el clúster desechable tras la prueba.
+
+Con PostgreSQL, preview usa rep_academy_preview, smoke conserva rep_academy_smoke y production conserva rep_academy. Antes de desplegar, confirmar modo y permisos existentes. Si preview antes usaba rep_academy, revisar con el custodio los datos previos y conservar un respaldo. El cambio no copia ni elimina registros.

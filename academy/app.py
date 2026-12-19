@@ -28,7 +28,13 @@ ROOT = HERE.parent
 MODE = os.getenv("REP_ACADEMY_MODE", "preview")
 PREVIEW = MODE != "production"
 DATABASE_URL = os.getenv("REP_ACADEMY_DATABASE_URL", "")
-SCHEMA = "rep_academy_smoke" if MODE == "smoke" else "rep_academy"
+# A missing mode must never put synthetic registrations in the live schema.
+def schema_for_mode(mode):
+    return {"preview": "rep_academy_preview", "smoke": "rep_academy_smoke",
+            "production": "rep_academy"}[mode]
+
+
+SCHEMA = schema_for_mode(MODE)
 PUBLIC_ORIGIN = os.getenv("REP_ACADEMY_PUBLIC_ORIGIN", "").rstrip("/")
 ORIGIN = (os.getenv("REP_ACADEMY_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL", "")).rstrip("/")
 DB = Path(os.getenv("REP_ACADEMY_DB", str(HERE / "preview.sqlite")))
