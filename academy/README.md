@@ -58,3 +58,9 @@ python -c 'from academy.app import deployment_checks; missing=[k for k,v in depl
 ```
 
 Esta comprobación no envía mensajes ni abre conexiones de base de datos. Una lista vacía solo valida configuración. Revisar que el origen público coincida exactamente con el sitio y el origen API con el servicio, ambos sin rutas. La rama del blueprint corresponde a academy-render-free. No sincronizar este blueprint ni cambiar el modo sin autorización de producción. El modo smoke también devuelve preview=true. La respuesta pública por sí sola no distingue smoke de preview.
+
+### Recorrido comercial aislado
+
+Con una base PostgreSQL desechable academy_test en 127.0.0.1 puerto 5432, instalar las dependencias de Academy, httpx y Playwright. Desde la raíz, ejecutar `CHROMIUM=/usr/bin/chromium python -m academy.check_enrollments`. Usar un proceso independiente y Python sin optimizaciones. El ensayo exige las 15 fichas abiertas del corte del 19 de diciembre de 2026. Si vence una edición, comprobar su estado antes de preparar una nueva edición de ensayo.
+
+El proceso carga la lógica comercial solo en memoria, usa un esquema aleatorio en la base local y sustituye el envío por un buzón en memoria. Chromium intercepta el sitio y la API. Todos los demás destinos se bloquean. El importe de USD 1 sirve exclusivamente para probar conciliación. Se alternan tarifas y anchos de pantalla. El administrador actúa por API. La prueba termina al comprobar el enlace de aula sintético y el reporte, sin visitar Classroom. La comprobación de asistencia gratuita se ejecuta aparte con `python -m unittest academy.test_academy.AcademyTest.test_live_attendance_without_purchase`.
