@@ -29,8 +29,11 @@ class AcademyTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "test.sqlite"
         self.secret = secrets.token_urlsafe(32)
-        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "ADMIN", "ADMIN_SECRET", "ORIGIN", "DATABASE_URL", "PUBLIC_ORIGIN", "MODE")}
+        self.saved = {key: getattr(academy, key) for key in ("DB", "PREVIEW", "ADMIN", "ADMIN_SECRET", "ORIGIN", "DATABASE_URL", "PUBLIC_ORIGIN", "MODE", "SCHEMA")}
         academy.DATABASE_URL = ""
+        if os.getenv("REP_ACADEMY_TEST_PG") == "1":
+            academy.DATABASE_URL = "postgresql://postgres@127.0.0.1:5432/academy_test"
+            academy.SCHEMA = "test_" + secrets.token_hex(12)
         academy.PUBLIC_ORIGIN = ""
         academy.MODE = "preview"
         academy.DB = self.path
@@ -110,10 +113,14 @@ class AcademyTest(unittest.TestCase):
         }).status_code, 200)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
         self.assertEqual(self.receipt(headers, "PRUEBA-3", 25, "green").status_code, 201)
-        self.assertEqual(self.admin("/receipt/2", "POST", json={
+        receipts = self.admin(admin_path).json()["receipts"]
+        self.assertEqual([r["reference"] for r in receipts], ["PRUEBA-1", "PRUEBA-3"])
+        # PostgreSQL sequences also advance on rejected duplicate inserts.
+        second = f"/receipt/{receipts[1]['id']}"
+        self.assertEqual(self.admin(second, "POST", json={
             "approved":True,"bank_reference":"BANCO-001","amount":25,"evidence":"Abono sintético.",
         }).status_code, 409)
-        self.assertEqual(self.admin("/receipt/2", "POST", json={
+        self.assertEqual(self.admin(second, "POST", json={
             "approved":True,"bank_reference":"BANCO-002","amount":25,"evidence":"Abono sintético.",
         }).status_code, 200)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 200)
