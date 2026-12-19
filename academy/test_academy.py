@@ -93,6 +93,36 @@ class AcademyTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             academy.schema_for_mode("other")
 
+    def test_live_attendance_without_purchase(self):
+        for key in ("suicidio-2026", "forenses-2026"):
+            with self.subTest(product=key):
+                # Synthetic free edition independent of the live calendar.
+                self.assertEqual(self.admin("/product/"+key, "PUT", json={
+                    "title": "Clase gratuita QA", "group": "events", "kind": "Clase",
+                    "description": "Solo asistencia virtual", "generalPrice": 0,
+                }).status_code, 200)
+                offer = self.client.get(PREFIX+"offer/"+key)
+                self.assertEqual(offer.status_code, 200)
+                saved = self.client.post(PREFIX+"registrations", headers=HEADERS, json={
+                    "email": "asistencia@example.test", "product": key, "tariff": "general",
+                    "name": "Asistente QA", "privacy": True, "modality": offer.json()["modalities"][0],
+                })
+                self.assertEqual(saved.status_code, 202)
+                headers = {**HEADERS, "Authorization": "Bearer "+saved.json()["tracking"].split("#")[1]}
+                self.assertEqual(self.client.post(PREFIX+"verification", headers=headers).status_code, 200)
+                record = self.client.get(PREFIX+"registration", headers=headers).json()
+                path = "/registration/" + record["id"]
+                self.assertEqual(self.admin(path, "POST", json={
+                    "action": "quote", "amount": 0, "evidence": "Asistencia gratuita QA",
+                }).status_code, 200)
+                self.assertEqual(self.receipt(headers, "FREE-"+key, 1, "blue").status_code, 409)
+                self.assertEqual(self.admin(path, "POST", json={"action":"enroll"}).status_code, 200)
+                status = self.client.get(PREFIX+"registration", headers=headers).json()
+                self.assertEqual((status["state"], status["amount"], status["paid"]), ("enrolled", 0, 0))
+                self.assertFalse(status["receipts"])
+                self.assertFalse(status["certificate"])
+                self.assertFalse(status["classroom"])
+
     def test_all_catalog_forms(self):
         for key in academy.BASE:
             with self.subTest(product=key):
