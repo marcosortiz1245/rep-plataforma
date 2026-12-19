@@ -48,10 +48,25 @@ function row(values){
   }
   return item;
 }
+el("check-mail").addEventListener("click",async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  try{
+    const result=await api("/check-mail",{method:"POST",data:{}});
+    if(result.state==="ready")note("Firma verificada y cuota disponible. No se envió correo.");
+    else if(result.state==="quota")note("Puente verificado sin cuota disponible.",true);
+    else note("No se confirmó el puente. Revisa su versión, permisos y configuración.",true);
+  }catch(error){note(error.message,true);}
+  finally{button.disabled=false;}
+});
 async function refresh(selected=selection.value){
   const search=el('search').elements.q.value.trim();
   const data=await api(search?'?q='+encodeURIComponent(search):'');
   if(data.deployment){
+    const missing=data.deployment.missingRooms;
+    if(missing)el("rooms").textContent=missing.length
+      ? "Sin enlace de curso válido en el panel. "+missing.join(", ")+"."
+      : "Enlaces con formato válido. Confirma en Google la actividad del aula y cada invitación.";
     const pending=Object.entries(data.deployment.checks).filter(([,ok])=>!ok).map(([label])=>label);
     const banner=el("deployment");
     banner.hidden=false;
@@ -148,7 +163,7 @@ async function openReview(id, scroll=false){
   el('audit').replaceChildren(...data.audit.map(entry=>node('li',`${entry.created_at} UTC · ${entry.actor} · ${stages[entry.action]||entry.action}${entry.details?' · '+entry.details:''}`)));
   el('mail').replaceChildren(...data.mail.map(entry=>{
     const item=node('li',`${mailTypes[entry.kind]} · ${mailStates[entry.state]}`);
-    if(entry.state==='queued'){
+    if(entry.state==='queued' && data.preview===false){
       const button=node('button','Despachar',{type:'button'});
       button.addEventListener('click',async()=>{
         button.disabled=true;

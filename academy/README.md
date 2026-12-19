@@ -64,3 +64,14 @@ Esta comprobación no envía mensajes ni abre conexiones de base de datos. Una l
 Con una base PostgreSQL desechable academy_test en 127.0.0.1 puerto 5432, instalar las dependencias de Academy, httpx y Playwright. Desde la raíz, ejecutar `CHROMIUM=/usr/bin/chromium python -m academy.check_enrollments`. Usar un proceso independiente y Python sin optimizaciones. El ensayo exige las 15 fichas abiertas del corte del 19 de diciembre de 2026. Si vence una edición, comprobar su estado antes de preparar una nueva edición de ensayo.
 
 El proceso carga la lógica comercial solo en memoria, usa un esquema aleatorio en la base local y sustituye el envío por un buzón en memoria. Chromium intercepta el sitio y la API. Todos los demás destinos se bloquean. El importe de USD 1 sirve exclusivamente para probar conciliación. Se alternan tarifas y anchos de pantalla. El administrador actúa por API. La prueba termina al comprobar el enlace de aula sintético y el reporte, sin visitar Classroom. La comprobación de asistencia gratuita se ejecuta aparte con `python -m unittest academy.test_academy.AcademyTest.test_live_attendance_without_purchase`.
+### Verificar el puente sin enviar mensajes
+
+La comprobación requiere la misma versión de academy/apps-script/Code.gs en el despliegue institucional y la API candidata. Usar la URL del despliegue web que termina en /exec en REP_ACADEMY_MAIL_URL, nunca la dirección del editor. Mantener la clave únicamente en el gestor de secretos de Render y las propiedades privadas de Apps Script. No sustituir un despliegue institucional sin autorización.
+
+El botón del panel privado comprueba una petición firmada sin dirección de correo ni contenido. La operación probe termina antes de enviar correo o escribir en la caché. El indicador de cuota solo informa si quedan envíos. La auditoría guarda el resultado sin destinatario, firma ni URL. Una versión anterior del script rechazará la comprobación. El éxito acredita conectividad, firma y cuota en ese instante. La recepción en buzón requiere evidencia independiente. En preview y smoke las colas simuladas no admiten despacho manual.
+
+### Revisar aulas privadas
+
+El panel lista las fichas sin URL de curso. Registrar el enlace directo https://classroom.google.com/c/ID. Se eliminan el índice de cuenta, parámetros de invitación y fragmentos al guardar y entregar. La ficha pública nunca incluye el aula. Antes de conceder acceso, comprobar curso, cohorte y estado activo en Google y la invitación individual al correo verificado. Registrar la evidencia sin códigos de acceso. La aplicación no agrega alumnos a Google ni consulta la lista de participantes.
+
+Para comprobar el protocolo sin red, ejecutar `python -m unittest academy.test_bridge` con Node disponible. La prueba ejecuta Code.gs en un proceso local con servicios de Google simulados. Usar exclusivamente el script revisado del repositorio.

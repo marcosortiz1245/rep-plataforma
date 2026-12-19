@@ -163,6 +163,14 @@ def checked_url(value, hosts=()):
         return False
 
 
+def classroom_url(value):
+    if not checked_url(value, ("classroom.google.com",)):
+        return ""
+    # Account indices are specific to the administrator's browser.
+    match = re.fullmatch(r"/(?:u/[0-9]+/)?c/([A-Za-z0-9_-]+)/?", urlsplit(value).path)
+    return "https://classroom.google.com/c/" + match[1] if match else ""
+
+
 def image_data(raw):
     if len(raw) > MAX_IMAGE:
         fail(413, "La imagen supera 3 MB.")
@@ -419,7 +427,7 @@ def status(request: Request):
         fields = ("id", "title", "state", "amount", "verified", "instructions", "certificate")
         payload = {key: row[key] for key in fields}
         payload["paid"] = paid(db, row["id"])
-        payload["classroom"] = row["classroom"] if row["state"] in {"access", "complete", "certificate"} else ""
+        payload["classroom"] = classroom_url(row["classroom"]) if row["state"] in {"access", "complete", "certificate"} else ""
         payload["receipts"] = [dict(r) for r in db.execute(
             "SELECT reference,state,amount FROM receipts WHERE registration=? ORDER BY id DESC", (row["id"],)
         )]
@@ -457,12 +465,27 @@ async def receipt(request: Request):
     return {"state": "pending"}
 
 
+@app.post("/api/academy/admin/check-mail")
+def check_mail(request: Request, actor=Depends(admin)):
+    limit(request, "check_mail", 5)
+    checks = deployment_checks()
+    if not (checks["puente de correo"] and checks["clave del puente"]):
+        fail(409, "Revisa la URL y la clave del puente de correo.")
+    state = mail.dispatch(MAIL_URL, MAIL_SECRET, job=secrets.token_hex(16),
+                          kind="probe", email="", body="")
+    with database(True) as db:
+        audit(db, "academy", actor, "mail_probe", state)
+    return {"state": state}
+
+
 @app.get("/api/academy/admin")
 def dashboard(q: str = "", _actor=Depends(admin)):
     search = "%"+q.strip()[:120].lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")+"%"
     with database() as db:
         keys = set(BASE) | {r[0] for r in db.execute("SELECT id FROM products")}
         products = [product(db, key) for key in sorted(keys)]
+        rooms = {r["id"]: bool(classroom_url(r["classroom"])) for r in
+                 db.execute("SELECT id,classroom FROM products")}
         rows = db.execute("""
             SELECT product, max(title) title, count(*) registrations,
                    sum(CASE WHEN state IN ('enrolled','access','complete','certificate') THEN 1 ELSE 0 END) enrolled,
@@ -479,7 +502,8 @@ def dashboard(q: str = "", _actor=Depends(admin)):
         """, (search,))]
         return {"products": [{k: v for k, v in item.items() if k in Product.model_fields or k == "id"} for item in products],
                 "report": report, "registrations": registrations, "preview": PREVIEW,
-                "deployment": {"mode": MODE, "checks": deployment_checks()}}
+                "deployment": {"mode": MODE, "checks": deployment_checks(),
+                               "missingRooms": sorted(key for key in keys if not rooms.get(key))}}
 
 
 @app.get("/api/academy/admin/registration/{record}")
@@ -489,7 +513,7 @@ def admin_registration(record: str, _actor=Depends(admin)):
         if not row:
             fail(404, "Solicitud no encontrada.")
         return {
-            "registration": dict(row),
+            "registration": dict(row), "preview": PREVIEW,
             "receipts": [dict(r) for r in db.execute("SELECT id,reference,amount,state,bank_reference FROM receipts WHERE registration=? ORDER BY id", (record,))],
             "mail": [dict(r) for r in db.execute("SELECT id,kind,state,created_at FROM mail WHERE registration=?", (record,))],
             "audit": [dict(r) for r in db.execute("SELECT actor,action,details,created_at FROM audit WHERE subject=? ORDER BY id DESC", (record,))],
@@ -526,7 +550,7 @@ def save_product(key: str, form: Product, actor=Depends(admin)):
             fail(422, "Usa el enlace público de respuesta del formulario.")
     if form.video and not checked_url(form.video, ("youtube.com", "www.youtube.com", "youtu.be", "www.youtube-nocookie.com")):
         fail(422, "Indica un enlace público de YouTube.")
-    if form.classroom and not checked_url(form.classroom, ("classroom.google.com",)):
+    if form.classroom and not classroom_url(form.classroom):
         fail(422, "Indica un enlace privado de Google Classroom.")
     if form.options and any(not option or len(option) > 80 for option in form.options):
         fail(422, "Revisa las modalidades registradas.")
@@ -541,7 +565,7 @@ def save_product(key: str, form: Product, actor=Depends(admin)):
         db.execute("""
             INSERT INTO products(id,public,classroom) VALUES (?,?,?)
             ON CONFLICT(id) DO UPDATE SET public=excluded.public,classroom=excluded.classroom
-        """, (key, json.dumps(fields, ensure_ascii=False), form.classroom))
+        """, (key, json.dumps(fields, ensure_ascii=False), classroom_url(form.classroom)))
         audit(db, key, actor, "product_saved")
     return {"id": key}
 
@@ -620,9 +644,9 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
                 job = queue(db, record, "welcome", f"REP confirmó tu matrícula en {row['title']}. Consulta la habilitación de tu aula en el enlace privado de seguimiento.")
             case "access" if row["state"] == "enrolled" and form.evidence:
                 classroom = db.execute("SELECT classroom FROM products WHERE id=?", (row["product"],)).fetchone()
-                if not classroom or not classroom[0]:
+                if not classroom or not classroom_url(classroom[0]):
                     fail(409, "Configura el aula y verifica la invitación autorizada antes de habilitar.")
-                db.execute("UPDATE registrations SET classroom=? WHERE id=?", (classroom[0], record))
+                db.execute("UPDATE registrations SET classroom=? WHERE id=?", (classroom_url(classroom[0]), record))
                 state = "access"
             case "complete" if row["state"] in {"enrolled", "access"} and form.evidence:
                 state = "complete"
@@ -645,6 +669,8 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
 
 @app.post("/api/academy/admin/mail/{job}")
 def retry_mail(job: str, tasks: BackgroundTasks, _actor=Depends(admin)):
+    if PREVIEW:
+        fail(409, "Los mensajes de prueba quedan en la cola simulada.")
     with database() as db:
         row = db.execute("SELECT state FROM mail WHERE id=?", (job,)).fetchone()
         if not row or row[0] != "queued":

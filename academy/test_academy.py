@@ -64,6 +64,47 @@ class AcademyTest(unittest.TestCase):
         return self.client.post(PREFIX+"receipt", headers=headers, data={"reference": ref, "amount": str(amount)},
                                 files={"file": ("comprobante.png", image(color), "image/png")})
 
+    def test_preview_cannot_dispatch(self):
+        tracking = self.register().json()["tracking"]
+        headers = {**HEADERS, "Authorization": "Bearer "+tracking.split("#")[1]}
+        record = self.client.get(PREFIX+"registration", headers=headers).json()["id"]
+        review = self.admin("/registration/"+record).json()
+        self.assertTrue(review["preview"])
+        job, = review["mail"]
+        with patch.object(academy.mail, "dispatch") as dispatch:
+            self.assertEqual(self.admin("/mail/"+job["id"], "POST", json={}).status_code, 409)
+            dispatch.assert_not_called()
+
+    def test_bridge_access(self):
+        path = "/check-mail"
+        with patch.multiple(academy, MAIL_SECRET="", MAIL_URL=""):
+            self.assertEqual(self.admin(path, "POST", json={}).status_code, 409)
+        with patch.multiple(academy, MAIL_SECRET="x"*32,
+                            MAIL_URL="https://script.google.com/macros/s/QA/exec"), \
+                patch.object(academy.mail, "dispatch", return_value="ready") as dispatch:
+            response = self.client.post(PREFIX+"admin"+path, headers=HEADERS, json={})
+            self.assertEqual(response.status_code, 401)
+            dispatch.assert_not_called()
+            self.assertEqual(self.admin(path, "POST", json={}).json(), {"state":"ready"})
+            self.assertEqual(dispatch.call_args.kwargs["kind"], "probe")
+            self.assertEqual(dispatch.call_args.kwargs["email"], "")
+            with academy.database() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM audit WHERE action='mail_probe'").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT count(*) FROM mail").fetchone()[0], 0)
+
+    def test_classroom_destination(self):
+        fields = {"title":"Aula QA", "kind":"Curso", "group":"courses", "description":"Prueba QA"}
+        for url in ("https://classroom.google.com/", "https://classroom.google.com/h",
+                    "https://example.test/c/QA", "https://classroom.google.com/c/QA/a/extra"):
+            fields["classroom"] = url
+            self.assertEqual(self.admin("/product/ehep", "PUT", json=fields).status_code, 422)
+        self.assertIn("ehep", self.admin("").json()["deployment"]["missingRooms"])
+        fields["classroom"] = "https://classroom.google.com/u/1/c/FICTICIO?cjc=prueba"
+        self.assertEqual(self.admin("/product/ehep", "PUT", json=fields).status_code, 200)
+        self.assertEqual(self.admin("/product/ehep").json()["classroom"], "https://classroom.google.com/c/FICTICIO")
+        self.assertNotIn("ehep", self.admin("").json()["deployment"]["missingRooms"])
+        self.assertNotIn("FICTICIO", self.client.get(PREFIX+"catalog").text)
+
     def test_deployment_status(self):
         self.assertNotIn("deployment", self.client.get(PREFIX+"catalog").json())
         self.assertEqual(self.client.get(PREFIX+"admin").status_code, 401)
