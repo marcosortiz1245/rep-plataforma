@@ -19,6 +19,13 @@ def dispatch(url, secret, *, job, kind, email, body):
                 return "review"
             reply = json.loads(result.read(4097))
         if reply.get("id") == job:
+            if kind == "probe":
+                if reply.get("ok") is True and reply.get("probe") is True:
+                    if reply.get("available") is True:
+                        return "ready"
+                    if reply.get("available") is False:
+                        return "quota"
+                return "review"
             if reply.get("ok") is True:
                 return "accepted"
             if reply.get("error") in {"busy", "quota"}:

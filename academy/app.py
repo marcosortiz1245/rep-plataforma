@@ -67,6 +67,11 @@ async def lifespan(_app):
             raise RuntimeError("Academy requiere el puente autorizado de Google Apps Script")
     os.umask(0o077)
     storage.initialize(DB, DATABASE_URL, SCHEMA)
+    if MODE == "smoke" and os.environ.get("REP_QA_CHECK_UNTIL"):
+        from .bridge_check import run
+        result = run(MODE, MAIL_URL, MAIL_SECRET, os.environ["REP_QA_CHECK_UNTIL"])
+        if result:
+            print("REP_QA_BRIDGE", result, flush=True)
     yield
 
 
