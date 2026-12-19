@@ -73,3 +73,26 @@ if(sent.length)throw Error('Unexpected send');
             summary = json.loads(output)
             self.assertEqual(summary["cuota"], "disponible" if quota else "agotada")
             self.assertEqual("encontrada" in summary["despliegue"], bool(url))
+
+    def test_institutional_qa_only(self):
+        script = (Path(__file__).parent/"bridge-qa/Code.gs").read_text()
+        self.assertNotIn("sendEmail", script)
+        secret = secrets.token_hex(32)
+        def local(request, timeout):
+            data = {"secret":secret,"envelope":json.loads(request.data),"quota":10}
+            output = subprocess.check_output(["node","-e",HARNESS+script+EXECUTE],
+                                             input=json.dumps(data).encode(),timeout=10)
+            result = json.loads(output)
+            self.assertFalse(result["sent"])
+            self.assertEqual(result["result"], result["repeated"])
+            if kind != "probe":
+                self.assertEqual(result["result"]["error"], "test_only")
+            reply = BytesIO(json.dumps(result["result"]).encode())
+            reply.url = url
+            return reply
+        url = "https://script.google.com/macros/s/TEST_ONLY/exec"
+        with patch.object(mail,"urlopen",local):
+            for kind in ("verify","welcome","quote","probe"):
+                result = mail.dispatch(url,secret,job=secrets.token_hex(16),kind=kind,
+                                       email="" if kind=="probe" else "qa@example.test",body="")
+                self.assertEqual(result, "ready" if kind=="probe" else "review")
