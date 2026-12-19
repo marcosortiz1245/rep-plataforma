@@ -32,6 +32,17 @@ function doPost(event) {
   }
 
   const {id, kind, to, body, timestamp} = message;
+  // Signed connectivity check. No recipient, body, cache write or send.
+  if (kind === 'probe') {
+    if (!/^[\da-f]{32}$/.test(id) || to !== '' || body !== '' ||
+        !Number.isSafeInteger(timestamp) || Math.abs(Date.now()/1000 - timestamp) > 180)
+      return reject('invalid');
+    try {
+      return reply({ok: true, id, probe: true, available: MailApp.getRemainingDailyQuota() > 0});
+    } catch (error) {
+      return reject('permission', id);
+    }
+  }
   if (!/^[\da-f]{32}$/.test(id) || !Object.prototype.hasOwnProperty.call(REP_SUBJECTS, kind)
       || typeof to !== 'string' || to.length > 254 || !/^[\w.!#$%&'*+/=?^\x60{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(to)
       || typeof body !== 'string' || body.length > 6000

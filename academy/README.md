@@ -58,3 +58,15 @@ python -c 'from academy.app import deployment_checks; missing=[k for k,v in depl
 ```
 
 Esta comprobación no envía mensajes ni abre conexiones de base de datos. Una lista vacía solo valida configuración. Revisar que el origen público coincida exactamente con el sitio y el origen API con el servicio, ambos sin rutas. La rama del blueprint corresponde a academy-render-free. No sincronizar este blueprint ni cambiar el modo sin autorización de producción. El modo smoke también devuelve preview=true. La respuesta pública por sí sola no distingue smoke de preview.
+
+### Verificar el puente sin enviar mensajes
+
+La comprobación requiere la misma versión de academy/apps-script/Code.gs en el despliegue institucional y la API candidata. Usar la URL del despliegue web que termina en /exec en REP_ACADEMY_MAIL_URL, nunca la dirección del editor. Mantener la clave únicamente en el gestor de secretos de Render y las propiedades privadas de Apps Script. No sustituir un despliegue institucional sin autorización.
+
+El botón del panel privado comprueba una petición firmada sin dirección de correo ni contenido. La operación probe termina antes de enviar correo o escribir en la caché. El indicador de cuota solo informa si quedan envíos. La auditoría guarda el resultado sin destinatario, firma ni URL. Una versión anterior del script rechazará la comprobación. El éxito acredita conectividad, firma y cuota en ese instante. La recepción en buzón requiere evidencia independiente. En preview y smoke las colas simuladas no admiten despacho manual.
+
+### Revisar aulas privadas
+
+El panel lista las fichas sin URL de curso. Registrar el enlace directo https://classroom.google.com/c/ID. Se eliminan el índice de cuenta, parámetros de invitación y fragmentos al guardar y entregar. La ficha pública nunca incluye el aula. Antes de conceder acceso, comprobar curso, cohorte y estado activo en Google y la invitación individual al correo verificado. Registrar la evidencia sin códigos de acceso. La aplicación no agrega alumnos a Google ni consulta la lista de participantes.
+
+Para comprobar el protocolo sin red, ejecutar `python -m unittest academy.test_bridge` con Node disponible. La prueba ejecuta Code.gs en un proceso local con servicios de Google simulados. Usar exclusivamente el script revisado del repositorio.

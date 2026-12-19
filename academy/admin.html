@@ -9,6 +9,8 @@
 <main>
 <h1>Administración de Academy</h1>
 <p id="deployment" class="notice" hidden></p>
+<button id="check-mail" type="button">Comprobar correo sin enviar mensajes</button>
+<details><summary>Revisión de Classroom</summary><p id="rooms"></p></details>
 <p id="status" class="notice" role="status" hidden></p>
 <details>
 <summary>Capacitaciones, tarifas y disponibilidad</summary>
@@ -36,7 +38,7 @@
 <label>Certificación y requisitos<input name="certificateValue" maxlength="180"></label>
 <label>Formulario público verificado<input name="registrationUrl" type="url" maxlength="400"></label>
 <label>Video público de YouTube<input name="video" type="url" maxlength="400"></label>
-<label>Aula privada de Classroom<input name="classroom" type="url" maxlength="400"></label>
+<label>Aula privada de Classroom (enlace del curso /c/, sin código de invitación)<input name="classroom" type="url" maxlength="400"></label>
 <label>Flyer o fotografía pública (máx. 3 MB)<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>
 </div>
 <label>Descripción<textarea name="description" required maxlength="1200"></textarea></label>
