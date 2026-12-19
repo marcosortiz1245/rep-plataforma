@@ -55,3 +55,21 @@ class BridgeTest(unittest.TestCase):
                                            email="" if kind=="probe" else "qa@example.test",
                                            body="" if kind=="probe" else "Inscripción de prueba")
                     self.assertEqual(actual, expected)
+
+    def test_editor_diagnostic(self):
+        script = (Path(__file__).parent/"apps-script/Code.gs").read_text()
+        runner = """
+const ScriptApp={getService:()=>({getUrl:()=>envelope})};
+revisarAcademy();
+if(sent.length)throw Error('Unexpected send');
+"""
+        for url, quota in [("", 0), ("https://script.google.com/macros/s/SYNTHETIC/exec", 5)]:
+            secret = secrets.token_hex(32)
+            data = {"secret":secret, "envelope":url, "quota":quota}
+            output = subprocess.check_output(["node", "-e", HARNESS+script+runner],
+                                             input=json.dumps(data).encode(), timeout=10).decode()
+            self.assertNotIn(secret, output)
+            self.assertNotIn("SYNTHETIC", output)
+            summary = json.loads(output)
+            self.assertEqual(summary["cuota"], "disponible" if quota else "agotada")
+            self.assertEqual("encontrada" in summary["despliegue"], bool(url))

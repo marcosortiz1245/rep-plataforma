@@ -71,3 +71,24 @@ function doPost(event) {
 function reply(value) {
   return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
 }
+
+// Run manually in the institutional editor. Never called from doPost.
+function revisarAcademy() {
+  const endpoint = ScriptApp.getService().getUrl() || '';
+  const deployed = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(endpoint);
+  const configured = PropertiesService.getScriptProperties()
+    .getProperty('REP_ACADEMY_MAIL_SECRET');
+  let quota;
+  try {
+    quota = MailApp.getRemainingDailyQuota() > 0 ? 'disponible' : 'agotada';
+  } catch (error) {
+    quota = 'por verificar';
+  }
+  const summary = {
+    despliegue: deployed ? 'URL /exec encontrada' : 'Revisar Implementar > Gestionar implementaciones',
+    claveConfigurada: Boolean(configured && configured.length >= 32),
+    cuota: quota
+  };
+  console.log(JSON.stringify(summary));
+  return summary;
+}
