@@ -1,5 +1,6 @@
 """Prueba local con Playwright y Chromium. No admite destinos ni cuentas externos."""
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 import socket
@@ -10,6 +11,32 @@ import time
 from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright, expect
+
+
+def verify_public_catalog(page, base):
+    page.route("**/api/academy/catalog", lambda route: route.abort())
+    page.clock.install(time=datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc))
+    page.goto(base + "/#academy")
+    expect(page.locator("#catalog article.event-card")).to_have_count(15)
+    page.get_by_role("searchbox", name="Buscar capacitación").fill("Esquemas")
+    expect(page.locator("#catalog article.event-card")).to_have_count(1)
+
+    official_forms = {
+        "ehep/inscripcion": ("HAb1Ubo1CuzFcvqQA",),
+        "evento/esquemas-2026": ("uSCriR43MmizmHNX8", "uGC2VEe5gVQrEZ2x5"),
+        "evento/dece-2027": ("yi4CNWgJXrL74beA6", "bwD4A2SngJuw9JHT8"),
+        "evento/suicidio-2026": ("8zuaZXNtex5niYML8",),
+    }
+    for path, form_ids in official_forms.items():
+        page.goto(base + "/#" + path)
+        for form_id in form_ids:
+            expect(page.locator(f"main a[href='https://forms.gle/{form_id}']")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), path
+
+    page.goto(base + "/#evento/forenses-2026")
+    expect(page.get_by_text("Inscripción al directo cerrada", exact=True)).to_be_visible()
+    assert page.locator("main a[href*='zoom.us']").count() == 0
+    assert page.locator("main a[href*='programa=forenses-2026']").count() == 0
 
 
 def exercise(page, base, width):
@@ -102,6 +129,10 @@ with patch.object(app, "datetime", wraps=datetime) as clock:
                 page = browser.new_page(viewport={"width": width, "height": 844})
                 page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
                 exercise(page, base, width)
+                page.close()
+                page = browser.new_page(viewport={"width": width, "height": 844})
+                page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
+                verify_public_catalog(page, base)
                 page.close()
             browser.close()
         finally:

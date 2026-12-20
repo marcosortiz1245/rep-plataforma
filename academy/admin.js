@@ -69,7 +69,8 @@ async function refresh(selected=selection.value){
       stages[item.state],usd(item.amount),usd(item.paid),button]);
   }));
   el('report').replaceChildren(...data.report.map(item=>row([item.title,item.registrations,item.enrolled,
-    new Intl.NumberFormat('es-EC',{style:'percent',maximumFractionDigits:1}).format(item.enrolled/item.registrations),usd(item.sales)])));
+    new Intl.NumberFormat('es-EC',{style:'percent',maximumFractionDigits:1}).format(item.enrolled/item.registrations),
+    item.paying_registrations,item.pending_receipts,usd(item.sales)])));
   return data;
 }
 async function editProduct(id){

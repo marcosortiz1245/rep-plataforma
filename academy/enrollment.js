@@ -71,6 +71,13 @@ async function showStatus() {
   const classroom = byId('classroom');
   classroom.hidden = !data.classroom;
   if (data.classroom) classroom.href = data.classroom;
+  else classroom.removeAttribute('href');
+  const access = byId('access-end');
+  access.hidden = !data.access_end;
+  access.textContent = data.access_end
+    ? (data.classroom?'Acceso disponible antes del ':'Acceso al aula vencido el ')+
+      new Intl.DateTimeFormat('es-EC',{dateStyle:'long',timeZone:'UTC'}).format(new Date(data.access_end))
+    : '';
   byId('certificate').hidden = !data.certificate;
   byId('certificate').textContent = data.certificate?'Referencia del certificado: '+data.certificate:'';
   byId('receipts').hidden = !data.receipts.length;

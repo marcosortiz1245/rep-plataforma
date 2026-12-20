@@ -38,11 +38,13 @@ Configura cuentas individuales en la variable secreta `REP_ACADEMY_OPERATORS`. S
 | Rol | Operación |
 | --- | --- |
 | `catalog` | Editar fichas, formularios, precios, promociones, docentes, imágenes y videos |
-| `academic` | Revisar el cupo, confirmar matrículas, autorizar aulas, registrar certificados y tramitar cancelaciones |
-| `finance` | Consultar el reporte, revisar comprobantes y conciliar abonos |
+| `academic` | Confirmar matrículas, autorizar aulas y registrar certificados |
+| `finance` | Revisar cupos, conciliar abonos, tramitar cancelaciones sin pago y exportar el reporte agregado |
 | `mail` | Revisar la cola y reintentar los trabajos elegibles |
 
 La cuenta principal aprueba qué ofertas pueden aceptar solicitudes dentro de REP. La oferta requiere una tarifa general explícita, incluso cuando es gratuita. Para un curso grabado también requiere disponibilidad y aula confirmadas. Una edición por un operador de catálogo exige que la cuenta principal vuelva a aprobar la oferta.
+
+El CSV financiero agrupa por capacitación. Incluye solicitudes, matrículas, solicitudes con al menos un abono verificado, comprobantes pendientes e importes verificados en centavos USD. Las respuestas de formularios externos permanecen en Drive.
 
 ## Render Free y Neon
 

@@ -1,9 +1,10 @@
 """REP Academy, served alongside the public portal by the Render web runtime."""
 from contextlib import asynccontextmanager
-from datetime import datetime
+import csv
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,8 @@ PREVIEW = MODE != "production"
 QA_PILOT = os.getenv("REP_ACADEMY_QA_PILOT") == "1"
 ENABLE_PROFILES = os.getenv("REP_ACADEMY_PROFILES") == "1"
 PILOT_PROGRAMS = frozenset({"ehep", "esquemas-2026"})
+ACADEMY_TIMEZONE = ZoneInfo("America/Guayaquil")
+FORENSES_LIVE_END = datetime(2026, 12, 19, 19, tzinfo=ACADEMY_TIMEZONE)
 MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 DATABASE_URL = os.getenv("REP_ACADEMY_DATABASE_URL", "")
 SCHEMA = "rep_academy" if MODE == "production" else "rep_academy_smoke"
@@ -123,6 +126,7 @@ async def protect(request: Request, next_handler):
     result.headers["X-Frame-Options"] = "DENY"
     if path.startswith(("/api/", "/academy/")):
         result.headers["Cache-Control"] = "no-store"
+        result.headers["X-Robots-Tag"] = "noindex, nofollow"
         result.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; "
             "img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -220,6 +224,8 @@ def enrollment_open(item):
 
 def can_register(key, item):
     return ((not QA_PILOT or key in PILOT_PROGRAMS) and enrollment_open(item)
+            and (key != FORENSES or datetime.now(ACADEMY_TIMEZONE) < FORENSES_LIVE_END
+                 or item.get("recordingsAvailable") is True)
             and (PREVIEW or item.get("commercialApproved") is True))
 
 
@@ -397,6 +403,23 @@ def paid(db, record):
     return db.execute("SELECT coalesce(sum(amount),0) FROM receipts WHERE registration=? AND state='verified'", (record,)).fetchone()[0]
 
 
+def ehep_access_end(db, record):
+    confirmed = db.execute(
+        "SELECT min(created_at) FROM audit WHERE subject=? AND action='enrolled'", (record,),
+    ).fetchone()[0]
+    if confirmed is None:
+        return None
+    if isinstance(confirmed, str):
+        confirmed = datetime.fromisoformat(confirmed)
+    if confirmed.tzinfo is None:
+        confirmed = confirmed.replace(tzinfo=timezone.utc)
+    return confirmed.astimezone(ACADEMY_TIMEZONE).date() + timedelta(days=180)
+
+
+def ehep_access_active(end):
+    today = datetime.now(ACADEMY_TIMEZONE).date()
+    return end is not None and end - timedelta(days=180) <= today < end
+
 def is_monthly(record):
     return record["product"] == "esquemas-2026" and record["modality"] == "Mensualidad"
 
@@ -453,7 +476,8 @@ def sitemap():
 def health():
     with database() as db:
         db.execute("SELECT count(*) FROM products").fetchone()
-    return {"status": "ok", "preview": PREVIEW, "payments_enabled": False}
+    return {"status": "ok", "preview": PREVIEW, "payments_enabled": False,
+            "database": "postgresql" if DATABASE_URL else "sqlite"}
 
 
 @app.get("/academy/inscripcion")
@@ -509,6 +533,8 @@ def offer(key: str):
 
 
 def modalities(item):
+    if item["id"] == FORENSES and datetime.now(ACADEMY_TIMEZONE) >= FORENSES_LIVE_END:
+        return [PACKAGE] if item.get("recordingsAvailable") is True else []
     if item.get("options"):
         return item["options"]
     if item.get("modality"):
@@ -780,7 +806,11 @@ def status(request: Request):
         single = row["product"] == "ehep" or bool(periods)
         payload["can_upload"] = payment_open(row) and (row["amount"] or 0) > payload["paid"] and not (single and pending)
         payload["full_receipt"] = single
-        payload["classroom"] = row["classroom"] if row["state"] in {"access", "complete", "certificate"} else ""
+        classroom = row["classroom"] if row["state"] in {"access", "complete", "certificate"} else ""
+        access_end = ehep_access_end(db, row["id"]) if row["product"] == "ehep" and classroom else None
+        if row["product"] == "ehep" and not ehep_access_active(access_end):
+            classroom = ""
+        payload.update(classroom=classroom, access_end=access_end)
         payload["receipts"] = [dict(r) for r in db.execute(
             "SELECT reference,state,amount FROM receipts WHERE registration=? ORDER BY id DESC", (row["id"],)
         )]
@@ -831,6 +861,42 @@ async def receipt(request: Request):
     return {"state": "pending"}
 
 
+def finance_report(db):
+    return [dict(row) for row in db.execute("""
+        WITH totals AS (
+            SELECT registration,
+                   sum(CASE WHEN state='verified' THEN amount ELSE 0 END) AS verified_cents,
+                   sum(CASE WHEN state='pending' THEN 1 ELSE 0 END) AS pending_receipts
+              FROM receipts GROUP BY registration
+        )
+        SELECT r.product, max(r.title) AS title, count(*) AS registrations,
+               sum(CASE WHEN r.state IN ('enrolled','access','complete','certificate') THEN 1 ELSE 0 END) AS enrolled,
+               sum(CASE WHEN coalesce(t.verified_cents,0)>0 THEN 1 ELSE 0 END) AS paying_registrations,
+               sum(coalesce(t.pending_receipts,0)) AS pending_receipts,
+               sum(coalesce(t.verified_cents,0)) AS sales
+          FROM registrations r LEFT JOIN totals t ON t.registration=r.id
+         GROUP BY r.product ORDER BY title,r.product
+    """)]
+
+
+@app.get("/api/academy/admin/finance-report.csv")
+def export_finance_report(actor=Depends(admin)):
+    require_role(actor, "finance")
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow(("Programa", "Solicitudes", "Matrículas", "Solicitudes con abono conciliado",
+                     "Comprobantes pendientes", "Centavos USD conciliados"))
+    with database() as db:
+        for item in finance_report(db):
+            title = item["title"]
+            if title.lstrip().startswith(("=", "+", "-", "@")) or title.startswith(("\t", "\r", "\n")):
+                title = "'" + title
+            writer.writerow((title, item["registrations"], item["enrolled"], item["paying_registrations"],
+                             item["pending_receipts"], item["sales"]))
+    return Response(output.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="rep-academy-conciliacion.csv"'})
+
+
 @app.get("/api/academy/admin")
 def dashboard(q: str = "", actor=Depends(admin)):
     roles = allowed_roles(actor)
@@ -838,13 +904,7 @@ def dashboard(q: str = "", actor=Depends(admin)):
     with database() as db:
         keys = set(BASE) | {r[0] for r in db.execute("SELECT id FROM products")}
         products = [product(db, key) for key in sorted(keys)]
-        rows = db.execute("""
-            SELECT product, max(title) title, count(*) registrations,
-                   sum(CASE WHEN state IN ('enrolled','access','complete','certificate') THEN 1 ELSE 0 END) enrolled,
-                   sum(coalesce((SELECT sum(amount) FROM receipts WHERE registration=r.id AND state='verified'),0)) sales
-              FROM registrations r GROUP BY product ORDER BY title
-        """)
-        report = [dict(row) for row in rows]
+        report = finance_report(db) if "finance" in roles else []
         registrations = [dict(row) for row in db.execute("""
             SELECT id,title,name,email,modality,tariff,state,amount,verified,certificate,
                    (SELECT coalesce(sum(amount),0) FROM receipts WHERE registration=r.id AND state='verified') paid
@@ -854,7 +914,7 @@ def dashboard(q: str = "", actor=Depends(admin)):
         """, (search,))]
         return {"products": [{k: v for k, v in item.items() if k in Product.model_fields or k == "id"}
                              for item in products] if "catalog" in roles else [],
-                "report": report if "finance" in roles else [],
+                "report": report,
                 "registrations": registrations if roles.intersection({"finance", "academic"}) else [],
                 "roles": sorted(roles), "can_approve_offers": actor == ADMIN, "preview": PREVIEW}
 
@@ -1031,6 +1091,10 @@ def review_registration(record: str, form: Review, tasks: BackgroundTasks, actor
                 state = "enrolled"
                 job = queue(db, record, "welcome", f"REP confirmó tu matrícula en {row['title']}. Consulta la habilitación de tu aula en el enlace privado de seguimiento.")
             case "access" if row["state"] == "enrolled" and form.evidence:
+                if row["product"] == "ehep":
+                    access_end = ehep_access_end(db, record)
+                    if not ehep_access_active(access_end):
+                        fail(409, "Verifica la fecha de matrícula y la vigencia de EHEP.")
                 classroom = db.execute("SELECT classroom FROM products WHERE id=?", (row["product"],)).fetchone()
                 if not classroom or not classroom[0]:
                     fail(409, "Configura el aula y verifica la invitación autorizada antes de habilitar.")

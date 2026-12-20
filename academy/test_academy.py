@@ -1,6 +1,6 @@
 """Integration tests with temporary storage and simulated transfers."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 import hmac
 from io import BytesIO
@@ -141,6 +141,10 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(review("complete").status_code, 200)
         self.assertEqual(review("certificate").status_code, 409)
         self.assertEqual(submit(**optional, package_consent=True, email="otro@example.test").status_code, 202)
+        clock.now.return_value = academy.FORENSES_LIVE_END
+        self.assertEqual(self.client.get(PREFIX+"offer/forenses-2026").status_code, 404)
+        self.assertEqual(submit(email="tarde@example.test").status_code, 422)
+        self.assertEqual(status()["state"], "complete")
 
     def test_purchase_and_authorized_fulfillment(self):
         self.assertEqual(self.client.get("/academy/admin").status_code, 401)
@@ -169,6 +173,8 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(self.receipt(headers, "PRUEBA-2", 5, "red").status_code, 409)
         self.assertEqual(self.receipt(headers, "PRUEBA-1", 5, "green").status_code, 409)
         self.assertEqual(self.admin(admin_path, "POST", json={"action":"enroll"}).status_code, 409)
+        report = self.admin("").json()["report"][0]
+        self.assertEqual((report["paying_registrations"], report["pending_receipts"], report["sales"]), (0, 1, 0))
         self.assertEqual(self.admin(first_receipt, "POST", json={
             "approved":True,"bank_reference":"BANCO-001","amount":5,"evidence":"Abono sintético.",
         }).status_code, 200)
@@ -201,6 +207,10 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(dashboard["report"][0]["registrations"], 1)
         self.assertEqual(dashboard["report"][0]["enrolled"], 1)
         self.assertEqual(dashboard["report"][0]["sales"], 3000)
+        export = self.admin("/finance-report.csv")
+        self.assertEqual(export.status_code, 200)
+        self.assertIn(",1,1,1,0,3000", export.text)
+        self.assertNotIn("alumna@example.test", export.text)
         self.assertEqual(len([entry for entry in self.admin(admin_path).json()["mail"] if entry["kind"]=="welcome"]), 1)
         with TestClient(academy.app) as restarted:
             self.assertEqual(restarted.get(PREFIX+"registration", headers=headers).json()["state"], "certificate")
@@ -243,6 +253,8 @@ class AcademyTest(unittest.TestCase):
             self.assertEqual(self.client.get(PREFIX+"offer/ehep").status_code, 200)
             self.assertEqual(self.client.get(PREFIX+"admin/receipt/1", auth=catalog).status_code, 403)
             self.assertEqual(self.client.get(PREFIX+"admin/product/ehep", auth=finance).status_code, 403)
+            self.assertEqual(self.client.get(PREFIX+"admin/finance-report.csv", auth=catalog).status_code, 403)
+            self.assertEqual(self.client.get(PREFIX+"admin/finance-report.csv", auth=finance).status_code, 200)
             self.assertEqual(self.client.post(PREFIX+"admin/mail/unknown", auth=finance, headers=HEADERS).status_code, 403)
 
     def test_one_profile_ehep_then_esquemas_with_manual_receipts(self):
@@ -307,8 +319,18 @@ class AcademyTest(unittest.TestCase):
         self.assertEqual(review(path, action="enroll").status_code, 409)
         reconcile(entry["id"], 30, "BANCO-EHEP")
         review(path, action="enroll").raise_for_status()
+        with academy.database(True) as db:
+            db.execute("UPDATE audit SET created_at=? WHERE subject=? AND action='enrolled'",
+                       ("2026-12-21 12:00:00+00:00", headers["X-REP-Registration"]))
         review(path, action="access", evidence="Invitación simulada").raise_for_status()
+        start = clock.now.return_value
+        last_day = start + timedelta(days=179)
+        clock.now.return_value = last_day
         self.assertTrue(follow(headers)["classroom"].endswith("/AulaFicticia"))
+        clock.now.return_value = last_day + timedelta(days=1)
+        self.assertEqual(follow(headers)["access_end"], clock.now.return_value.date().isoformat())
+        self.assertEqual(follow(headers)["classroom"], "")
+        clock.now.return_value = start
 
         scheme = {**person, "product": "esquemas-2026", "modality": "Mensualidad", "tariff": "general"}
         path, headers = register_course(scheme)
