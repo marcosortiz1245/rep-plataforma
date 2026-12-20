@@ -92,3 +92,17 @@ La consulta agregada del 20 de diciembre UTC confirmó que la base aislada de QA
 | Identidad y matrículas | Academy tiene perfiles propios. QA utiliza el sujeto verificado por Neon Auth y el registro privado de matrículas. Mantener los registros de origen al promover. Para vincular ambos, exigir una sesión vigente de cada cuenta, una asociación única y auditable entre identificadores y pruebas de revocación. El mismo correo por sí solo no autoriza acceso ni traspaso. |
 
 Render recuperó Academy con el mismo artefacto `e7df1c9`. El despliegue posterior `b41792e` responde HTTP 200 en salud y catálogo, en modo de ensayo. La consulta de Neon verificó la conexión y el esquema de ensayo de cinco tablas. El panel devolvió HTTP 401 sin operador. El 19 de diciembre a las 19:41 UTC, el registro de Render confirmó `REP_QA_BRIDGE ready` en un diagnóstico firmado sin destinatario. Falta validar la recepción de un correo institucional controlado, designar el servicio de validación de la nueva rama y aprobar las pruebas de operación real. [Despliegue del diagnóstico](https://dashboard.render.com/web/srv-dcinkavlot8c73agdgh0/deploys/dep-dcjdrku7bikc73f02nf0).
+
+## Validación comercial por navegador de la PR 11
+
+Se sirvió el código de la candidata `c371542` en el entorno Cloud de QA existente, con modo de piloto para EHEP y Esquemas, datos ficticios y almacenamiento local desechable. La vista privada de Render pertenece a otro repositorio y sigue atendiendo su revisión. La salud de Render y el catálogo permiten comprobar disponibilidad del servicio existente. La validación comercial de la candidata se hizo en Cloud.
+
+| Recorrido | Evidencia comprobada |
+|---|---|
+| EHEP | Alta de perfil, solicitud, aprobación del cupo por USD 30 de prueba, carga de un comprobante ficticio, matrícula rechazada mientras estaba pendiente, conciliación, matrícula y enlace de un aula ficticia. El seguimiento muestra la vigencia y lo protege con sesión. |
+| Esquemas | Mismo perfil y referencia propia. Aprobación conjunta de noviembre y diciembre, comprobante conciliado, matrícula y mensualidad posterior de enero. Repetir la solicitud devuelve la misma referencia. |
+| Portal público | Los formularios oficiales de EHEP, Esquemas y DECE permanecen como destinos de inscripción y comprobantes según cada ficha. El ensayo comprueba las rutas incluso con la API no disponible. |
+
+Chromium aprobó ambos recorridos a 390 y 1366 px con SQLite y PostgreSQL 18, con las dependencias de Academy instaladas. En PostgreSQL quedaron dos solicitudes de EHEP, dos de Esquemas, seis comprobantes ficticios verificados y cero correos aceptados por un proveedor. También pasaron seis pruebas de integración por motor, cinco del puente simulado y el recorrido de Forenses previo al cierre con fecha de prueba.
+
+Para repetir el ensayo, consulta los comandos de [pruebas locales](README.md#piloto-de-ehep-y-esquemas). Los destinos reales de Classroom y la entrega de correo institucional necesitan una identidad de ensayo autorizada. Hasta completar esa comprobación y aprobar una oferta, conserva los formularios oficiales, la transferencia manual y la conciliación independiente.

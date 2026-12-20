@@ -21,6 +21,8 @@ Arranca Academy con `REP_ACADEMY_MODE=preview`, `REP_ACADEMY_QA_PILOT=1` y una b
 
 Para repetir las integraciones contra PostgreSQL, define `REP_ACADEMY_TEST_DSN` hacia una instancia desechable. Instala `psycopg[binary]` y ejecuta la misma suite. Ejecuta `node --test academy/apps-script/Code.test.cjs` para probar HMAC, cuotas y reintentos sin Google Workspace.
 
+Con Playwright y Chromium puedes repetir la validación comercial con `python academy/qa_payment_browser.py`. El ensayo abre la API en loopback y prepara un administrador efímero. Usa SQLite temporal por defecto. Para comprobar PostgreSQL, apunta `REP_ACADEMY_BROWSER_TEST_DSN` a una base vacía y desechable llamada `academy_browser_qa` en la misma máquina. El navegador prueba primero EHEP y después Esquemas con la misma cuenta ficticia, bloquea las conexiones externas y comprueba los formularios públicos sin enviar respuestas.
+
 Desde el mismo perfil, solicita un cupo en EHEP y otro en Esquemas. En el panel administrativo, aprueba cada cupo con un importe y unas instrucciones ficticias. Antes de esa aprobación, el seguimiento bloquea los comprobantes. EHEP admite un comprobante por el total confirmado. Para la modalidad mensual de Esquemas, indica en el panel qué meses cubre el importe, por ejemplo `2026-11, 2026-12`. Después de conciliar el abono y confirmar la matrícula, puedes autorizar otra mensualidad en la misma inscripción. El enlace al aula aparece en el seguimiento tras la autorización del equipo.
 
 ## Operación
