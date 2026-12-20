@@ -82,6 +82,8 @@ Fuente en rep-plataforma-qa, revisión 7442e0e, production/catalog/consolidated_
 
 El cierre programado fue el 19 de diciembre de 2026 a las 19:00 de Ecuador continental. La candidata cierra altas gratuitas a esa hora y conserva las solicitudes anteriores. El paquete académico requiere aprobación comercial y disponibilidad confirmada. La verificación de agenda acredita la hora prevista. La realización, asistencia, grabaciones y certificación requieren evidencia de coordinación.
 
+La consulta agregada del 20 de diciembre UTC confirmó que la base aislada de QA ya tiene un programa cargado. Devolvió cero participantes, recursos, certificados y preguntas aprobadas, y ninguna evaluación configurada. En el mismo entorno se observaron seis ofertas comerciales de revisión, cero habilitadas, cero pedidos comerciales y cero movimientos de pago. La consulta se limitó a estados y totales.
+
 | Componente | Fuente y promoción |
 |---|---|
 | Fichas, formularios y contadores públicos | `rep-plataforma/main` en `b05501c`. Los formularios vigentes y sus respuestas permanecen como fuente de las inscripciones externas. Los contadores de Esquemas y II DECE representan personas inscritas. |
